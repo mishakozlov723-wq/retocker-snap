@@ -8,6 +8,7 @@ mod hist;
 mod hook;
 mod logx;
 mod ocr;
+mod pixels;
 mod setup;
 mod sys;
 mod upd;
@@ -42,6 +43,7 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 // Only this specific, unacknowledged frame may be retried. ACTIVE is already true
 // while the next screenshot is being captured, before SEQ has advanced.
 static PENDING: AtomicU64 = AtomicU64::new(0);
+static SHOT_START: Mutex<Option<(u64, std::time::Instant)>> = Mutex::new(None);
 /// the last area, in screen pixels («повторить прошлую область»)
 static LAST: Mutex<Option<cap::R>> = Mutex::new(None);
 /// the preview of the last snapshot, for the corner card
@@ -112,6 +114,7 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
   if mode != "edit" {
     delay();
   }
+  let started = std::time::Instant::now();
   let n = match grab() {
     Ok(n) => n,
     Err(e) => {
@@ -120,6 +123,7 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
       return;
     }
   };
+  let grab_ms = started.elapsed().as_millis() as u64;
   let (fx, fy, fw, fh) = {
     let g = cap::FRAME.lock().unwrap_or_else(|e| e.into_inner());
     let f = &g.as_ref().unwrap().1;
@@ -145,6 +149,9 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
       }
     }
   }
+  payload["grabMs"] = json!(grab_ms);
+  payload["prepareMs"] = json!(started.elapsed().as_millis() as u64);
+  *SHOT_START.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, started));
   PENDING.store(n, Ordering::SeqCst);
   let _ = app.emit_to("ovl", "shot", &payload);
   // if the page never answers (it crashed), don't leave the hotkey dead
@@ -195,6 +202,7 @@ fn ovl_guard(app: AppHandle) {
     let mut thru = false;
     loop {
       std::thread::sleep(Duration::from_millis(30));
+      pixels::trim_idle(&app);
       let ov = h(&OVL);
       if ov.0.is_null() {
         continue;
@@ -496,6 +504,11 @@ struct Rect {
 fn ovl_ready(n: u64) {
   if PENDING.compare_exchange(n, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() && ACTIVE.load(Ordering::SeqCst) {
     ovl_show_now();
+    if let Some((id, start)) = SHOT_START.lock().unwrap_or_else(|e| e.into_inner()).take() {
+      if id == n {
+        logx::log(&format!("ovl frame {n} capture_to_show_ms={}", start.elapsed().as_millis()));
+      }
+    }
   }
 }
 
@@ -968,7 +981,7 @@ fn run_app(ctx: tauri::Context<tauri::Wry>, autostarted: bool) {
     .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| on_second(app, args)))
     .register_uri_scheme_protocol("snap", |_ctx, req| serve(&req))
     .invoke_handler(tauri::generate_handler![
-      ovl_ready, ovl_hide, ovl_alive, ovl_pass, ovl_focus, shot_do, card_hide, cfg_get, cfg_set, hk_record, set_paused, snap_now, hist_list, hist_del, hist_clear, hist_copy,
+      ovl_ready, pixels::ovl_pixels, ovl_hide, ovl_alive, ovl_pass, ovl_focus, shot_do, card_hide, cfg_get, cfg_set, hk_record, set_paused, snap_now, hist_list, hist_del, hist_clear, hist_copy,
       hist_text, hist_save, hist_open, hist_edit, copy_text, open_path, open_save_dir, default_save_dir, name_preview, groq_test, show_settings, quit,
       app_info, upd_check, upd_install, autostart, open_url, open_logs, log, win_ctl, ed_put
     ])

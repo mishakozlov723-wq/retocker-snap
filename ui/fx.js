@@ -23,14 +23,19 @@
 
   function make(root) {
     const el = $e('div', 'st', root);
-    const shade = $e('div', 'shade', el), blur = $e('img', 'blur', shade); $e('div', 'tint', shade);
-    const hole = $e('div', 'hole', el), sharp = $e('img', '', hole);
+    const shade = $e('div', 'shade', el);
+    let blur = $e('img', 'blur', shade);
+    $e('div', 'tint', shade);
+    const hole = $e('div', 'hole', el);
+    let sharp = $e('img', '', hole);
     const cx = $e('div', 'cx', el), cy = $e('div', 'cy', el);
     const fr = $e('div', 'fr', el);
     const lab = $e('div', 'lab', el);
     lab.innerHTML = '<span></span><i>×</i><span></span>';
     let labDigits = 0, labWidth = 0;
     const mag = $e('div', 'mag', el), g = $e('div', 'g', mag), hx = $e('div', 'hx', mag);
+    const lens = $e('canvas', 'lens', g);
+    lens.hidden = true;
     const bar = $e('div', 'bar', el);
     const flash = $e('div', 'flash', el);
     const hint = $e('div', 'hint', el);
@@ -42,17 +47,86 @@
     const fontsReady = () => document.fonts ? Promise.all(FONTS.map(f => document.fonts.load(f).catch(() => {}))) : Promise.resolve();
     fontsReady();
 
+    // Sample only the live overlay. Keep timings in memory and send one line
+    // at the end, never an IPC call or a log write per animation frame.
+    let activeTrace;
+    function trace(name, expected) {
+      activeTrace?.('interrupted');
+      const id = st.shotId;
+      if (!id) return () => {};
+      const start = performance.now(), gaps = [];
+      let prev = start, raf = 0;
+      const tick = () => {
+        const now = performance.now();
+        gaps.push(now - prev);
+        prev = now;
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+      const end = (reason = 'done') => {
+        if (activeTrace !== end) return;
+        activeTrace = null;
+        cancelAnimationFrame(raf);
+        const now = performance.now(), elapsed = now - start;
+        const count = gaps.length, first = gaps[0] ?? elapsed;
+        // Include a stall before the first or after the last callback.
+        if (!count || now - prev > 1) gaps.push(now - prev);
+        gaps.sort((a, b) => a - b);
+        const ms = x => Math.round(x * 10) / 10;
+        RS.log(`anim frame=${id} phase=${name} status=${expected ? reason : 'reduced'} target_ms=${ms(expected)} elapsed_ms=${ms(elapsed)} raf=${count}` +
+          ` first_ms=${ms(first)} p95_ms=${ms(gaps[Math.ceil(.95 * gaps.length) - 1])} max_ms=${ms(gaps[gaps.length - 1])}` +
+          ` over25=${gaps.filter(x => x > 25).length} over50=${gaps.filter(x => x > 50).length}`);
+      };
+      activeTrace = end;
+      return end;
+    }
+
+    function layers(tag, W, H, dpr) {
+      if (blur.localName !== tag) {
+        const bg = $e(tag, 'blur'), fg = $e(tag, tag === 'canvas' ? 'pixels' : '');
+        blur.replaceWith(bg); sharp.replaceWith(fg);
+        blur = bg; sharp = fg;
+      }
+      st.W = W; st.H = H; st.dpr = dpr || 1;
+      for (const i of [blur, sharp]) { i.style.width = W + 'px'; i.style.height = H + 'px'; }
+      st.cv = st.cvx = null;
+      st.surface = null; st.url = '';
+    }
     st.frame = (url, W, H, dpr) => {
-      st.url = url; st.W = W; st.H = H; st.dpr = dpr || 1;
-      for (const i of [blur, sharp]) { i.src = url; i.style.width = W + 'px'; i.style.height = H + 'px'; }
-      st.cv = null;
+      layers('img', W, H, dpr);
+      st.url = url;
+      blur.src = sharp.src = url;
       return blur.decode();
     };
+    st.pixels = (buffer, w, h, W, H, dpr) => {
+      layers('canvas', W, H, dpr);
+      // Borrow, do not modify or retain the read-only WebView2 ArrayBuffer.
+      // putImageData is synchronous. Only the canvas pixels outlive this call.
+      const data = new ImageData(new Uint8ClampedArray(buffer), w, h);
+      for (const layer of [blur, sharp]) {
+        layer.width = w; layer.height = h;
+        layer.getContext('2d', { alpha: false }).putImageData(data, 0, 0);
+      }
+      st.surface = blur;
+    };
     st.releaseFrame = () => {
-      blur.removeAttribute('src'); sharp.removeAttribute('src');
+      for (const layer of [blur, sharp]) {
+        if (layer.localName === 'canvas') layer.width = 0;
+        else layer.removeAttribute('src');
+      }
+      lens.hidden = true; lens.width = 0;
+      st.surface = null;
       g.style.backgroundImage = '';
       st.url = ''; st.cv = st.cvx = null;
     };
+
+    // Radial and legacy effects reuse the unfiltered layer just like the capsule.
+    function movingFrame(gh) {
+      if (st.surface) { gh.appendChild(sharp); return sharp; }
+      const i = $e('img', '', gh);
+      i.src = st.url; i.style.width = st.W + 'px'; i.style.height = st.H + 'px';
+      return i;
+    }
 
     st.cfg = c => {
       st.c = c;
@@ -157,9 +231,19 @@
       if (!show || !c.mag) { mag.classList.remove('on'); return; }
       const z = c.magZoom, ms = c.magSize, d = st.dpr;
       const px = Math.floor(x * d), py = Math.floor(y * d);
-      g.style.backgroundImage = `url("${st.url}")`;
-      g.style.backgroundSize = `${st.W * d * z}px ${st.H * d * z}px`;
-      g.style.backgroundPosition = `${ms / 2 - (px + .5) * z}px ${ms / 2 - (py + .5) * z}px`;
+      if (st.surface) {
+        if (lens.width !== ms) lens.width = lens.height = ms;
+        lens.hidden = false;
+        const ctx = lens.getContext('2d', { willReadFrequently: true });
+        ctx.imageSmoothingEnabled = false;
+        ctx.clearRect(0, 0, ms, ms);
+        const side = ms / z;
+        ctx.drawImage(st.surface, px + .5 - side / 2, py + .5 - side / 2, side, side, 0, 0, ms, ms);
+      } else {
+        g.style.backgroundImage = `url("${st.url}")`;
+        g.style.backgroundSize = `${st.W * d * z}px ${st.H * d * z}px`;
+        g.style.backgroundPosition = `${ms / 2 - (px + .5) * z}px ${ms / 2 - (py + .5) * z}px`;
+      }
       g.style.setProperty('--z', z + 'px');
       g.style.setProperty('--go', ((ms / 2 - z / 2) % z) + 'px');
       if (c.hex) {
@@ -177,6 +261,11 @@
     // the colour under the cursor, from a copy of the picture
     st.color = (px, py) => {
       try {
+        if (st.surface) {
+          const center = Math.floor(lens.width / 2);
+          const p = lens.getContext('2d').getImageData(center, center, 1, 1).data;
+          return '#' + [p[0], p[1], p[2]].map(v => v.toString(16).padStart(2, '0')).join('');
+        }
         if (!st.cv) {
           const i = sharp; if (!i.naturalWidth) return '';
           st.cv = document.createElement('canvas'); st.cv.width = i.naturalWidth; st.cv.height = i.naturalHeight;
@@ -233,8 +322,7 @@
       fr.style.visibility = 'hidden'; lab.classList.remove('on'); st.bar(false); mag.classList.remove('on'); el.classList.remove('crs');
       el.classList.add('nohole');
       // the picture: the selection itself flows into the circle
-      const gh = $e('div', 'ghost rgh', rad), gi = $e('img', '', gh);
-      gi.src = st.url; gi.style.width = st.W + 'px'; gi.style.height = st.H + 'px';
+      const gh = $e('div', 'ghost rgh', rad), gi = movingFrame(gh);
       const ms = Math.max(220, c.postMs * 1.1);
       const morph = morphBox(gh, gi, r, { x: ccx - D / 2, y: ccy - D / 2, w: D, h: D }, c.frameR, D / 2, RS.spring(ms, Math.min(c.bounce || 0, 25)));
       if (c.flash) RS.anim(flash, { opacity: [0, .8, 0] }, { duration: .26 });
@@ -346,6 +434,8 @@
       st.shadeOff();
       el.classList.add('nohole');
       const mini = c.capStyle !== 'focus', fmt = c.saveFmt === 'jpg' ? 'JPG' : 'PNG';
+      const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 390;
+      const phase = mini ? 'mini-in' : 'focus-in';
       const pixels = (x, w) => Math.max(1, Math.round((x + w) * st.dpr) - Math.round(x * st.dpr));
       const p = $e('div', 'cp ' + (mini ? 'mini' : 'focus'), cap);
       p.innerHTML = `<div class="slot"></div>
@@ -381,8 +471,8 @@
       // without stretching pixels or relaying out the stage on every tick.
       const scale = Math.max(T.w / r.w, T.h / r.h);
       const dx = T.x + T.w / 2 - cx, dy = T.y + T.h / 2 - cy;
-      const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 390;
       const delay = duration * revealAt(r.x + r.w - T.x - T.w, gap);
+      const finish = trace(phase, Math.max(duration, delay + duration * .25));
       const reveal = p.animate([{ opacity: 0 }, { opacity: 1 }], {
         duration: duration * .25, delay, fill: 'backwards', easing: 'cubic-bezier(.2,.6,.35,1)'
       });
@@ -409,6 +499,7 @@
       move.cancel();
       await revealed;
       if (st._cap === R) {
+        finish();
         p.classList.add('ready');
         if (window.ED) gh.classList.add('edok');
       }
@@ -432,14 +523,17 @@
       st._cap = null;
       clearTimeout(R.timer);
       if (R.p.classList.contains('ready') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const finish = trace(R.p.classList.contains('mini') ? 'mini-out' : 'focus-out', 190);
         const dy = R.pos === 'top' ? -9 : 9;
         await Promise.allSettled([R.p, R.gh].map(e => e.animate([
           { opacity: 1, transform: 'translateY(0)' }, { opacity: 0, transform: `translateY(${dy}px)` }
         ], { duration: 190, easing: 'cubic-bezier(.22,.82,.22,1)', fill: 'forwards' }).finished));
+        finish();
       }
       if (cap.contains(R.p)) clearCap();
     };
     function clearCap() {
+      activeTrace?.('interrupted');
       if (st._cap) clearTimeout(st._cap.timer);
       st._cap = null;
       for (const a of cap.getAnimations({ subtree: true })) a.cancel();
@@ -454,9 +548,9 @@
     st.hint = html => { if (html) hint.innerHTML = html; hint.classList.toggle('on', !!html); };
 
     const tint = el.querySelector('.tint');
-    let intro = null;
-    function stopIntro() {
-      if (intro) { intro.cancel(); intro = null; }
+    let intro = null, finishIntro;
+    function stopIntro(reason = 'interrupted') {
+      if (intro) { finishIntro(reason); intro.cancel(); intro = null; }
       tint.classList.remove('wave');
       el.classList.remove('entering');
       el.style.opacity = ''; tint.style.opacity = '';
@@ -473,7 +567,11 @@
     st.intro = (cxp, cyp) => {
       stopIntro();
       const c = st.c, ms = Math.max(40, c.appearMs);
-      if (c.appear === 'none' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      if (c.appear === 'none') return;
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        trace(c.appear, 0)();
+        return;
+      }
       el.classList.add('entering');
       const target = c.blur || c.gray ? shade : tint;
       let a;
@@ -497,8 +595,9 @@
         a = target.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ms, easing: 'cubic-bezier(.2,.8,.2,1)' });
       }
       intro = a;
-      const done = () => { if (intro === a) stopIntro(); };
-      return a.finished.then(done, done);
+      finishIntro = trace(c.appear, a.effect.getTiming().duration);
+      const done = reason => { if (intro === a) stopIntro(reason); };
+      return a.finished.then(() => done('done'), () => done('interrupted'));
     };
 
     // the snapshot leaves the screen; target: where the corner card will be
@@ -506,8 +605,8 @@
       stopIntro();
       const c = st.c, r = st.r;
       if (!r || kind === 'none') return;
-      const gh = $e('div', 'ghost', el), gi = $e('img', '', gh);
-      gi.src = st.url; gi.style.width = st.W + 'px'; gi.style.height = st.H + 'px'; gi.style.transform = `translate(${-r.x}px,${-r.y}px)`;
+      const gh = $e('div', 'ghost', el), gi = movingFrame(gh);
+      gi.style.transform = `translate(${-r.x}px,${-r.y}px)`;
       Object.assign(gh.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px', borderRadius: c.frameR + 'px' });
       fr.style.visibility = 'hidden'; lab.classList.remove('on'); st.bar(false); mag.classList.remove('on'); el.classList.remove('crs');
       el.classList.add('nohole');

@@ -217,6 +217,13 @@ Shot "36-history"
 $logf = Join-Path $env:LOCALAPPDATA "com.retocker.snap\logs\retocker-snap.log"
 Log "---- app log"
 if (Test-Path $logf) { Get-Content $logf | ForEach-Object { Log $_ } } else { Log "no log at $logf" }
+# The current Windows runner supports shared buffers. A silent fallback here
+# would pass a visual test while regressing capture latency.
+$trace = Get-Content $logf -Raw
+if ($trace -notmatch 'path=shared reuse=1') { throw 'No acknowledged shared frame was reused' }
+foreach ($phase in 'wave', 'mini-in', 'focus-in') {
+  if ($trace -notmatch "anim frame=\d+ phase=$phase .*max_ms=") { throw "Missing animation trace for $phase" }
+}
 if ($p.HasExited) { Log "APP EXITED, code $($p.ExitCode)"; exit 1 }
 Stop-Process -Id $p.Id -Force
 Start-Sleep 2

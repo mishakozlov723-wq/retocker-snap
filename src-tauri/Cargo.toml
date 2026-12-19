@@ -18,6 +18,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
 # updates and Groq: plain HTTPS through Windows' own TLS (no OpenSSL / ring), SHA-256 and an Ed25519 signature check
 ureq = { version = "2", default-features = false, features = ["native-tls"] }
 native-tls = "0.2"

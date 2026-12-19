@@ -37,9 +37,53 @@
     if (c === 'open') openEd(); else if (window.ED) ED.test(c);
   });
 
-  let frameUrl = '', loading;
+  const bridge = window.chrome?.webview;
+  let pending = null, released = 0, frameUrl = '', loading;
+  const sharedAvailable = !!(bridge?.addEventListener && bridge.releaseBuffer);
+  if (sharedAvailable) {
+    bridge.addEventListener('sharedbufferreceived', event => {
+      const meta = event.additionalData;
+      if (meta?.kind !== 'snap-rgba') return;
+      const job = pending;
+      let buffer;
+      try {
+        buffer = event.getBuffer();
+        if (!job || job.d !== D || meta.n !== job.d.n) return;
+        const { w, h } = job.d;
+        if (w !== meta.w || h !== meta.h || !w || !h || buffer.byteLength !== w * h * 4) throw Error('dimensions');
+        const received = performance.now();
+        st.pixels(buffer, w, h, job.W, job.H, dpr);
+        job.finish({ received, pack: meta.packMs, reused: meta.reused });
+      } catch (e) {
+        if (job && meta.n === job.d.n) job.finish(null, 'draw');
+      } finally {
+        if (buffer) {
+          bridge.releaseBuffer(buffer);
+          released = meta.n;
+        }
+      }
+    });
+    RS.listen('pixels_unavailable', e => {
+      if (pending && e.payload === pending.d.n) pending.finish(null, 'unavailable');
+    });
+  }
+  function sharedFrame(d, W, H) {
+    if (!sharedAvailable) return Promise.resolve(null);
+    return new Promise(resolve => {
+      const job = pending = { d, W, H, finish(value, reason) {
+        if (pending !== job) return;
+        clearTimeout(timer);
+        pending = null;
+        if (reason) RS.log(`ovl frame ${d.n} fallback=${reason}`);
+        resolve(value);
+      } };
+      const timer = setTimeout(() => job.finish(null, 'timeout'), 350);
+      RS.invoke('ovl_pixels', { n: d.n, released }).catch(() => job.finish(null, 'request'));
+    });
+  }
   function clearFrame() {
     root.classList.remove('ready');
+    pending?.finish(null);
     loading?.abort(); loading = null;
     st.reset(); st.releaseFrame();
     if (frameUrl) URL.revokeObjectURL(frameUrl);
@@ -55,18 +99,25 @@
     st.ai = !!(c.groqKey || '').trim();
     clearFrame();
     const t0 = performance.now();
-    // Read the native BMP just once. The image layers, loupe and editor share
-    // one in-memory URL for this capture only, even when the window is hidden.
-    loading = new AbortController();
-    const response = await fetch('http://snap.localhost/frame?n=' + d.n, { signal: loading.signal, cache: 'no-store' });
-    if (!response.ok) throw new Error('frame ' + response.status);
-    const blob = await response.blob(), readMs = Math.round(performance.now() - t0);
+    const shared = await sharedFrame(d, W, H);
     if (D !== d) return;
-    frameUrl = URL.createObjectURL(blob);
-    await st.frame(frameUrl, W, H, dpr);
-    if (D !== d) return;
+    let received = shared?.received;
+    if (!shared) {
+      // Older runtimes and failed mappings still have the original BMP path.
+      loading = new AbortController();
+      const response = await fetch('http://snap.localhost/frame?n=' + d.n, { signal: loading.signal, cache: 'no-store' });
+      if (!response.ok) throw new Error('frame ' + response.status);
+      const blob = await response.blob();
+      if (D !== d) return;
+      received = performance.now();
+      frameUrl = URL.createObjectURL(blob);
+      await st.frame(frameUrl, W, H, dpr);
+      if (D !== d) return;
+    }
     const dt = Math.round(performance.now() - t0);
-    if (dt > 150) RS.log(`ovl frame ${d.n} took ${dt} ms (read ${readMs}, decode ${dt - readMs})`);
+    const read = Math.round(received - t0);
+    RS.log(`ovl frame ${d.n} path=${shared ? 'shared' : 'bmp'} reuse=${+!!shared?.reused} size=${d.w}x${d.h} grab_ms=${d.grabMs} native_ms=${d.prepareMs} read_ms=${read} pack_ms=${shared?.pack || 0} draw_ms=${shared ? dt - read : 0} decode_ms=${shared ? 0 : dt - read} total_ms=${dt}`);
+    st.shotId = d.n;
     st.cfg(c);
     a0 = null; r = null; drag = null; hov = null; state = 'idle';
     document.body.className = '';
@@ -84,7 +135,9 @@
     if (full) return fullShot();
     // A drag can start before the first paint. It still needs the intro,
     // otherwise the tint remains hidden for the whole selection.
+    const shown = performance.now();
     await painted();
+    if (D === d) RS.log(`ovl frame ${d.n} paint_wait_ms=${Math.round(performance.now() - shown)}`);
     if (D === d && (state === 'idle' || state === 'drag' || state === 'adjust') && !busy) st.intro(mx, my);
   }
   // the window is really drawing (a frame went out), or 150 ms passed
@@ -213,7 +266,7 @@
     await capPass(false);
     await RS.invoke('ovl_focus', { on: true }).catch(() => {});
     let res = null;
-    try { res = await ED.open({ url: st.url, r, px: rpx(), T: R.T, mons: monsCss(), cfg: C(), dpr, thumb: R.gh, thumbRadius: R.radius }); }
+    try { res = await ED.open({ url: st.url, surface: st.surface, r, px: rpx(), T: R.T, mons: monsCss(), cfg: C(), dpr, thumb: R.gh, thumbRadius: R.radius }); }
     catch (e) { RS.log('editor ' + e); }
     if (state !== 'editor' || st._cap !== R) return;
     state = 'capsule';
@@ -239,7 +292,7 @@
     try { await RS.invoke('ovl_ready', { n: d.n }); } catch (e) {}
     window.focus();
     let res = null;
-    try { res = await ED.open({ url: st.url, src, r: T, px: { x: 0, y: 0, w: d.hw, h: d.hh }, T, mons: ms, cfg: C(), dpr, thumb: null }); }
+    try { res = await ED.open({ url: st.url, surface: st.surface, src, r: T, px: { x: 0, y: 0, w: d.hw, h: d.hh }, T, mons: ms, cfg: C(), dpr, thumb: null }); }
     catch (e) { RS.log('history editor ' + e); }
     if (state !== 'editor') return;
     RS.log('history editor closed ' + (res && res.changed ? 'changed' : 'same'));

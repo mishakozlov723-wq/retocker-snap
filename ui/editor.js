@@ -176,7 +176,16 @@
     root.addEventListener('contextmenu', e => e.preventDefault());
     root.addEventListener('pointermove', ringMove);
     const bg = E.bg = $e('div', 'edbg', root);
-    const bi = $e('img', '', bg); bi.src = o.url; bi.style.width = innerWidth + 'px'; bi.style.height = innerHeight + 'px';
+    const bi = $e(o.surface ? 'canvas' : 'img', '', bg);
+    if (o.surface) {
+      // Only the blurred backdrop can be low resolution. The edit below uses
+      // the original capture pixels, independently of monitor scaling.
+      const ratio = Math.min(1, 960 / Math.max(o.surface.width, o.surface.height));
+      bi.width = Math.max(1, Math.round(o.surface.width * ratio));
+      bi.height = Math.max(1, Math.round(o.surface.height * ratio));
+      bi.getContext('2d').drawImage(o.surface, 0, 0, bi.width, bi.height);
+    } else bi.src = o.url;
+    bi.style.width = innerWidth + 'px'; bi.style.height = innerHeight + 'px';
     $e('i', '', bg);
     const v = E.view = $e('div', 'edv', root);
     E.wrap = $e('div', 'edw', v);
@@ -200,13 +209,20 @@
     v.addEventListener('pointerenter', () => { E.inView = true; ringShow(); });
     v.addEventListener('pointerleave', () => { E.inView = false; ringShow(); });
     // the ghost the shot flows in
-    const gh = $e('div', 'edgh', root), gi = $e('img', '', gh);
+    const fromPixels = o.surface && !o.src;
+    const gh = $e('div', 'edgh', root), gi = $e(fromPixels ? 'canvas' : 'img', '', gh);
     // from the history the picture is its own file, from a capture it is a piece of the frozen screen
-    const PA = o.src ? { x: 0, y: 0, w: E.iw, h: E.ih } : o.r;
+    const PA = o.src || fromPixels ? { x: 0, y: 0, w: E.iw, h: E.ih } : o.r;
     if (o.src) { gi.src = o.src; gi.style.width = E.iw + 'px'; gi.style.height = E.ih + 'px'; }
+    else if (fromPixels) {
+      gi.width = E.iw; gi.height = E.ih;
+      gi.getContext('2d').drawImage(o.surface, o.px.x, o.px.y, E.iw, E.ih, 0, 0, E.iw, E.ih);
+    }
     else { gi.src = o.url; gi.style.width = innerWidth + 'px'; gi.style.height = innerHeight + 'px'; }
     gh.style.visibility = 'hidden';
-    const load = loadPic(o);
+    // The animation canvas can remain the editor's unmodified source.
+    if (fromPixels) E.src = gi;
+    const load = fromPixels ? Promise.resolve() : loadPic(o);
     load.catch(() => {});
     await fonts();
     if (!E) return;
@@ -1059,7 +1075,7 @@
     if (!E) return;
     // the capsule thumbnail shows the edited picture from now on
     if (edited && o.thumb) {
-      for (const ch of o.thumb.children) if (ch.tagName === 'IMG' || ch.classList.contains('edth')) ch.style.display = 'none';
+      for (const ch of o.thumb.children) if (ch.matches('img,canvas')) ch.style.display = 'none';
       const old = o.thumb.querySelector('canvas.edth'); if (old) old.remove();
       const th = document.createElement('canvas'); th.className = 'edth';
       const s = Math.min(1, 240 / Math.max(c.width, c.height));

@@ -119,7 +119,7 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
   let mons: Vec<Value> = screens.into_iter().map(|m| json!({ "x": m.x - fx, "y": m.y - fy, "w": m.w, "h": m.h, "p": m.primary })).collect();
   let (cx, cy) = win::cursor();
   let ov = h(&OVL);
-  win::place(ov, RECT { left: fx, top: fy, right: fx + fw, bottom: fy + fh });
+  win::fit_selection(ov, RECT { left: fx, top: fy, right: fx + fw, bottom: fy + fh });
   let last = LAST.lock().unwrap_or_else(|e| e.into_inner()).map(|r| json!({ "x": r.x - fx, "y": r.y - fy, "w": r.w, "h": r.h }));
   let mut payload = json!({ "n": n, "w": fw, "h": fh, "wins": wins, "mons": mons, "cur": [cx - fx, cy - fy], "mode": mode, "last": last, "cfg": cfg::all() });
   if let (Some(p), Some(x)) = (payload.as_object_mut(), extra.as_object()) {
@@ -220,40 +220,27 @@ fn ovl_guard(app: AppHandle) {
   });
 }
 
-/// a webview that has never been on screen draws its first frames in jerks, so the first shot's dim flickered:
-/// right after the start the empty (fully transparent, click-through) overlay is shown for a moment
-fn ovl_warm() {
-  std::thread::spawn(|| {
-    std::thread::sleep(Duration::from_millis(1500));
-    let ov = h(&OVL);
-    if ov.0.is_null() || ACTIVE.load(Ordering::SeqCst) {
-      return;
-    }
-    WARM.store(true, Ordering::SeqCst);
-    win::set_clickthrough(ov, true);
-    unsafe {
-      let _ = ShowWindow(ov, SW_SHOWNOACTIVATE);
-    }
+/// Warm only the empty, click-through WebView. Serialize both transitions on
+/// the window thread so the delayed cleanup can never hide a live selection.
+fn ovl_warm(app: AppHandle) {
+  std::thread::spawn(move || {
+    std::thread::sleep(Duration::from_millis(600));
+    let _ = app.run_on_main_thread(|| {
+      let ov = h(&OVL);
+      if ov.0.is_null() || SEQ.load(Ordering::SeqCst) != 0 || ACTIVE.load(Ordering::SeqCst) { return; }
+      WARM.store(true, Ordering::SeqCst);
+      win::set_clickthrough(ov, true);
+      unsafe { let _ = ShowWindow(ov, SW_SHOWNOACTIVATE); }
+    });
     std::thread::sleep(Duration::from_millis(300));
-    // a shot that started meanwhile owns the window now
-    if !ACTIVE.load(Ordering::SeqCst) {
-      unsafe {
-        let _ = ShowWindow(ov, SW_HIDE);
-      }
-    }
-    win::set_clickthrough(ov, false);
-    WARM.store(false, Ordering::SeqCst);
+    let _ = app.run_on_main_thread(|| {
+      if !WARM.load(Ordering::SeqCst) { return; }
+      let ov = h(&OVL);
+      unsafe { let _ = ShowWindow(ov, SW_HIDE); }
+      win::set_clickthrough(ov, false);
+      WARM.store(false, Ordering::SeqCst);
+    });
   });
-}
-
-fn ovl_show_now() {
-  ALIVE.store(now_ms(), Ordering::SeqCst);
-  let ov = h(&OVL);
-  unsafe {
-    let _ = ShowWindow(ov, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
-  }
-  win::keep_on_top(ov);
-  win::force_front(ov);
 }
 
 /// full screen / window / last area: no overlay, straight to the action
@@ -507,19 +494,27 @@ struct Rect {
   h: f64,
 }
 
-/// the overlay decoded the new frame: show it
+/// Only show the matching, fully prepared frame. The WebView can start its
+/// entrance as soon as the window is up, without waiting on filesystem I/O.
 #[tauri::command]
 fn ovl_ready(n: u64) {
   if PENDING.compare_exchange(n, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() && ACTIVE.load(Ordering::SeqCst) {
+    ALIVE.store(now_ms(), Ordering::SeqCst);
     let show = std::time::Instant::now();
-    ovl_show_now();
+    let ov = h(&OVL);
+    if WARM.swap(false, Ordering::SeqCst) {
+      win::set_clickthrough(ov, false);
+    }
+    let presented = win::show_selection(ov);
     if let Some((id, start, capture)) = SHOT_START.lock().unwrap_or_else(|e| e.into_inner()).take() {
       if id == n {
-        logx::log(&format!(
-          "ovl frame {n} capture_to_show_ms={} dib_reuse={} retried={} alloc_us={} blit_us={} show_us={}",
+        let line = format!(
+          "ovl frame {n} capture_to_show_ms={} dib_reuse={} retried={} alloc_us={} blit_us={} show_us={} present_us={} focus_us={} focus_fallback={} focused={}",
           start.elapsed().as_millis(), u8::from(capture.reused), u8::from(capture.retried),
-          capture.alloc_us, capture.blit_us, show.elapsed().as_micros()
-        ));
+          capture.alloc_us, capture.blit_us, show.elapsed().as_micros(), presented.present_us, presented.focus_us,
+          u8::from(presented.fallback), u8::from(presented.focused)
+        );
+        tauri::async_runtime::spawn_blocking(move || logx::log(&line));
       }
     }
   }
@@ -1027,8 +1022,9 @@ fn run_app(ctx: tauri::Context<tauri::Wry>, autostarted: bool) {
         .build()?;
       if let Ok(hw) = ovl.hwnd() {
         OVL.store(hw.0 as isize, Ordering::SeqCst);
+        win::prepare_selection(hw);
         win::place(hw, RECT { left: v.x, top: v.y, right: v.x + v.w, bottom: v.y + v.h });
-        ovl_warm();
+        ovl_warm(hnd.clone());
       }
 
       // the corner card after a snapshot

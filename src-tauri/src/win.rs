@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Registry::*;
@@ -75,6 +76,55 @@ pub fn place(h: HWND, r: RECT) {
       r.bottom - r.top,
       SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
     );
+  }
+}
+
+/// Snap draws its own entrance. Disable the extra OS transition for this HWND only.
+pub fn prepare_selection(h: HWND) {
+  let disable = 1i32;
+  unsafe {
+    let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, (&disable as *const i32).cast(), 4);
+  }
+}
+
+/// Avoid a redundant window update before each capture, but follow changes
+/// to the virtual desktop (including moves to negative coordinates).
+pub fn fit_selection(h: HWND, bounds: RECT) {
+  let mut current = RECT::default();
+  if unsafe { GetWindowRect(h, &mut current) }.is_err() || current != bounds {
+    place(h, bounds);
+  }
+}
+
+pub struct Presentation {
+  pub present_us: u128,
+  pub focus_us: u128,
+  pub fallback: bool,
+  pub focused: bool,
+}
+
+/// Show and promote the prepared overlay in one window-manager operation.
+/// Only use the old foreground handoff when Windows hasn't given us focus.
+pub fn show_selection(h: HWND) -> Presentation {
+  let start = std::time::Instant::now();
+  unsafe {
+    let flags = SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
+    let shown = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, flags).is_ok() && IsWindowVisible(h).as_bool();
+    let focus = std::time::Instant::now();
+    if shown && !is_front(h) {
+      let _ = SetForegroundWindow(h);
+    }
+    let fallback = !shown || !is_front(h);
+    if fallback {
+      if !shown { keep_on_top(h); }
+      force_front(h);
+    }
+    Presentation {
+      present_us: (focus - start).as_micros(),
+      focus_us: focus.elapsed().as_micros(),
+      fallback,
+      focused: is_front(h),
+    }
   }
 }
 

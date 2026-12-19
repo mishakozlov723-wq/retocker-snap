@@ -548,30 +548,24 @@
     st.hint = html => { if (html) hint.innerHTML = html; hint.classList.toggle('on', !!html); };
 
     const tint = el.querySelector('.tint');
-    let intro = null, finishIntro;
+    let intro = null, finishIntro = null;
     function stopIntro(reason = 'interrupted') {
-      if (intro) { finishIntro(reason); intro.cancel(); intro = null; }
+      if (intro) {
+        finishIntro?.(reason);
+        finishIntro = null;
+        intro.cancel(); intro = null;
+      }
       tint.classList.remove('wave');
       el.classList.remove('entering');
       el.style.opacity = ''; tint.style.opacity = '';
       shade.style.opacity = ''; shade.style.clipPath = '';
     }
-    st.introPrep = () => {
-      stopIntro();
-      if (st.c.appear === 'none' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      el.classList.add('entering');
-      if (st.c.appear === 'zoom') el.style.opacity = 0;
-      else if (st.c.blur || st.c.gray) shade.style.opacity = 0;
-      else tint.style.opacity = 0;
-    };
-    st.intro = (cxp, cyp) => {
+    // Build the layer and keyframes while the full-screen window is still
+    // hidden. Hold frame zero until the host confirms this exact capture.
+    st.introPrep = (cxp, cyp) => {
       stopIntro();
       const c = st.c, ms = Math.max(40, c.appearMs);
-      if (c.appear === 'none') return;
-      if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        trace(c.appear, 0)();
-        return;
-      }
+      if (c.appear === 'none' || matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
       el.classList.add('entering');
       const target = c.blur || c.gray ? shade : tint;
       let a;
@@ -594,8 +588,21 @@
       } else {
         a = target.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ms, easing: 'cubic-bezier(.2,.8,.2,1)' });
       }
+      a.pause();
+      a.currentTime = 0;
       intro = a;
-      finishIntro = trace(c.appear, a.effect.getTiming().duration);
+      return true;
+    };
+    st.intro = (cxp, cyp) => {
+      // Settings previews call intro directly. A prepared real capture only
+      // needs play(), without changing layer geometry on the first frame.
+      if ((!intro || finishIntro) && !st.introPrep(cxp, cyp)) {
+        if (st.c.appear !== 'none') trace(st.c.appear, 0)();
+        return;
+      }
+      const a = intro;
+      a.play();
+      finishIntro = trace(st.c.appear, a.effect.getTiming().duration);
       const done = reason => { if (intro === a) stopIntro(reason); };
       return a.finished.then(() => done('done'), () => done('interrupted'));
     };

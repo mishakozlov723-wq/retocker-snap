@@ -234,6 +234,10 @@ if (Test-Path $logf) { Get-Content $logf | ForEach-Object { Log $_ } } else { Lo
 $trace = Get-Content $logf -Raw
 if ($trace -notmatch 'path=shared reuse=1') { throw 'No acknowledged shared frame was reused' }
 if ($trace -notmatch 'dib_reuse=1 retried=0') { throw 'Desktop bitmap was never reused' }
+if ($trace -notmatch 'present_us=\d+ focus_us=\d+ focus_fallback=[01] focused=1') { throw 'No foreground selection window' }
+foreach ($via in 'settled', 'raf') {
+  if ($trace -notmatch "paint_wait_ms=\d+ ready_ack_ms=\d+ via=$via") { throw "Missing selection paint for $via" }
+}
 if ($trace -notmatch 'quick frame \d+ size=720x426 ') { throw 'Quick capture did not use an isolated region' }
 if ($trace -match 'grab failed:|overlay did not answer:') { throw 'Capture failed or timed out' }
 foreach ($phase in 'wave', 'mini-in', 'focus-in') {

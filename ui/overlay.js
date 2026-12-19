@@ -125,25 +125,29 @@
     mx = (d.cur ? d.cur[0] : W * dpr / 2) / dpr; my = (d.cur ? d.cur[1] : H * dpr / 2) / dpr;
     const full = d.mode === 'full';
     // the dim is ready before the window shows and plays once it is really on screen
-    if (full) st.shadeOff(); else st.introPrep();
+    if (full) st.shadeOff(); else st.introPrep(mx, my);
     root.classList.add('ready');
     if (d.mode === 'text') st.hint(`${RS.ic('text-t')} Выдели текст — он сразу окажется в буфере <kbd>Esc</kbd>`);
     if (!full) idleMove();
+    const requested = performance.now();
     await RS.invoke('ovl_ready', { n: d.n });
     if (D !== d) return;
-    window.focus();
-    if (full) return fullShot();
-    // A drag can start before the first paint. It still needs the intro,
-    // otherwise the tint remains hidden for the whole selection.
     const shown = performance.now();
-    await painted();
-    if (D === d) RS.log(`ovl frame ${d.n} paint_wait_ms=${Math.round(performance.now() - shown)}`);
-    if (D === d && (state === 'idle' || state === 'drag' || state === 'adjust') && !busy) st.intro(mx, my);
+    if (!busy && !document.hasFocus()) window.focus();
+    if (full) return fullShot();
+    // On a fresh mapping or BMP, let the first surface upload finish before
+    // moving. During a burst the compositor can start on the very next frame.
+    const via = await painted(!shared?.reused);
+    if (D !== d) return;
+    const paintWait = Math.round(performance.now() - shown);
+    if ((state === 'idle' || state === 'drag' || state === 'adjust') && !busy) st.intro(mx, my);
+    RS.log(`ovl frame ${d.n} paint_wait_ms=${paintWait} ready_ack_ms=${Math.round(shown - requested)} via=${via}`);
   }
-  // the window is really drawing (a frame went out), or 150 ms passed
-  const painted = () => new Promise(res => {
-    const t = setTimeout(res, 150);
-    requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); res(); }));
+  // One bounded wait. A timeout must not leave a late callback on the next shot.
+  const painted = settle => new Promise(resolve => {
+    const done = () => { clearTimeout(timer); resolve(settle ? 'settled' : 'raf'); };
+    let raf = requestAnimationFrame(settle ? () => { raf = requestAnimationFrame(done); } : done);
+    const timer = setTimeout(() => { cancelAnimationFrame(raf); resolve('timeout'); }, 150);
   });
   // the whole screen with the capsule or the round menu: the monitor under the mouse flows into it
   function fullShot() {

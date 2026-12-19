@@ -6,6 +6,9 @@
 .st .shade{position:absolute;inset:0;overflow:hidden}
 .st .shade .blur{position:absolute;left:0;top:0}
 .st .shade .tint{position:absolute;inset:0;background:var(--dim)}
+.st .shade .tint.wave{inset:0 auto auto 0;width:512px;height:512px;border-radius:50%;will-change:transform,opacity}
+.st.entering.soft .hole::after{opacity:0}
+.st.soft .hole::after{transition:opacity .1s}
 .st .hole{position:absolute;left:0;top:0;width:0;height:0;overflow:hidden;border-radius:var(--fr);will-change:transform}
 .st .hole img{position:absolute;left:0;top:0;will-change:transform}
 .st.nohole .hole{display:none}

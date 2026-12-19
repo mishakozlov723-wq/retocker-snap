@@ -39,6 +39,9 @@ static WARM: AtomicBool = AtomicBool::new(false);
 // the round menu shows its own result, so its actions skip the corner card
 static NO_CARD: AtomicBool = AtomicBool::new(false);
 static SEQ: AtomicU64 = AtomicU64::new(0);
+// Only this specific, unacknowledged frame may be retried. ACTIVE is already true
+// while the next screenshot is being captured, before SEQ has advanced.
+static PENDING: AtomicU64 = AtomicU64::new(0);
 /// the last area, in screen pixels («повторить прошлую область»)
 static LAST: Mutex<Option<cap::R>> = Mutex::new(None);
 /// the preview of the last snapshot, for the corner card
@@ -79,7 +82,7 @@ fn grab() -> Result<u64, String> {
   let t = std::time::Instant::now();
   let f = cap::grab()?;
   let n = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-  if hook::debug() {
+  if hook::debug() || t.elapsed() > Duration::from_millis(100) {
     logx::log(&format!("grab {}x{} in {} ms", f.w, f.h, t.elapsed().as_millis()));
   }
   *cap::FRAME.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, f));
@@ -142,18 +145,19 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
       }
     }
   }
+  PENDING.store(n, Ordering::SeqCst);
   let _ = app.emit_to("ovl", "shot", &payload);
   // if the page never answers (it crashed), don't leave the hotkey dead
   let a = app.clone();
   std::thread::spawn(move || {
     std::thread::sleep(Duration::from_millis(2500));
-    if ACTIVE.load(Ordering::SeqCst) && !visible(h(&OVL)) && SEQ.load(Ordering::SeqCst) == n {
+    if PENDING.load(Ordering::SeqCst) == n {
       // the page may have missed the event: ask once more before giving up
       logx::log("overlay did not answer: asking again");
       let _ = a.emit_to("ovl", "shot", &payload);
       std::thread::sleep(Duration::from_millis(2500));
     }
-    if ACTIVE.load(Ordering::SeqCst) && !visible(h(&OVL)) && SEQ.load(Ordering::SeqCst) == n {
+    if PENDING.compare_exchange(n, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
       // showing a page that did not draw leaves an invisible window over the screen that eats every click
       logx::log("overlay did not answer: closing it");
       let _ = a.emit_to("ovl", "abort", n);
@@ -490,7 +494,7 @@ struct Rect {
 /// the overlay decoded the new frame: show it
 #[tauri::command]
 fn ovl_ready(n: u64) {
-  if SEQ.load(Ordering::SeqCst) == n && ACTIVE.load(Ordering::SeqCst) {
+  if PENDING.compare_exchange(n, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() && ACTIVE.load(Ordering::SeqCst) {
     ovl_show_now();
   }
 }
@@ -511,6 +515,7 @@ fn ovl_focus(on: bool) {
 
 #[tauri::command]
 fn ovl_hide() {
+  PENDING.store(0, Ordering::SeqCst);
   *PASS.lock().unwrap_or_else(|e| e.into_inner()) = None;
   hook::set_cap_esc(false);
   let ov = h(&OVL);
@@ -848,7 +853,7 @@ fn respond(mime: &str, body: Vec<u8>) -> tauri::http::Response<Vec<u8>> {
   tauri::http::Response::builder()
     .status(if body.is_empty() { 404 } else { 200 })
     .header("Content-Type", mime)
-    .header("Cache-Control", "max-age=600")
+    .header("Cache-Control", if mime == "image/bmp" { "no-store" } else { "max-age=600" })
     .header("Access-Control-Allow-Origin", "*")
     .body(body)
     .unwrap()
@@ -857,8 +862,9 @@ fn respond(mime: &str, body: Vec<u8>) -> tauri::http::Response<Vec<u8>> {
 fn serve(req: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
   let path = req.uri().path().trim_start_matches('/').to_string();
   if path == "frame" {
+    let requested = req.uri().query().and_then(|q| q.strip_prefix("n=")).and_then(|n| n.parse::<u64>().ok());
     let g = cap::FRAME.lock().unwrap_or_else(|e| e.into_inner());
-    return respond("image/bmp", g.as_ref().map(|(_, f)| cap::bmp(f)).unwrap_or_default());
+    return respond("image/bmp", g.as_ref().filter(|(n, _)| Some(*n) == requested).map(|(_, f)| cap::bmp(f)).unwrap_or_default());
   }
   if path == "thumb" {
     return respond("image/jpeg", THUMB.lock().unwrap_or_else(|e| e.into_inner()).clone());

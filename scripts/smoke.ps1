@@ -156,6 +156,31 @@ Log "editor: overlay visible $(Vis 'Retocker Snap — выделение')"
 [W]::keybd_event(0x1B, 0x01, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [W]::keybd_event(0x1B, 0x01, 2, [UIntPtr]::Zero)
 Start-Sleep -Milliseconds 900
 Log "editor: overlay after Esc: $(Vis 'Retocker Snap — выделение')"
+
+# Reopen faster than the previous frame's watchdog. Interrupt the wave at
+# different times, including the first paint, then close each finished capsule.
+Start-Process $exe -ArgumentList '--test-cfg', 'appear=wave' | Out-Null
+Start-Process $exe -ArgumentList '--test-cfg', 'appearMs=300' | Out-Null
+Start-Sleep -Milliseconds 500
+$burst = 0
+foreach ($gap in 0, 60, 120, 0, 350, 520) {
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  Start-Process $exe -ArgumentList '--test-shot', 'area' | Out-Null
+  while ((Vis 'Retocker Snap — выделение') -ne $true -and $timer.ElapsedMilliseconds -lt 4000) { Start-Sleep -Milliseconds 15 }
+  $shown = $timer.ElapsedMilliseconds
+  if ((Vis 'Retocker Snap — выделение') -ne $true) { throw 'Burst capture did not open' }
+  Start-Sleep -Milliseconds $gap
+  Start-Process $exe -ArgumentList '--test-sel', '180,116,720,426' | Out-Null
+  Start-Sleep -Milliseconds 750
+  if ((Vis 'Retocker Snap — выделение') -ne $true) { throw 'Burst capture disappeared' }
+  $burst++
+  Shot "burst-$burst"
+  Key 0x1B $false; Start-Sleep -Milliseconds 40; Key 0x1B $true
+  $timer.Restart()
+  while ((Vis 'Retocker Snap — выделение') -eq $true -and $timer.ElapsedMilliseconds -lt 2000) { Start-Sleep -Milliseconds 15 }
+  if ((Vis 'Retocker Snap — выделение') -eq $true) { throw 'Burst capture did not close' }
+  Log "burst $burst opened in $shown ms, selected after $gap ms, closed in $($timer.ElapsedMilliseconds) ms"
+}
 Start-Process $exe -ArgumentList '--test-cfg', 'capStyle=focus' | Out-Null
 Start-Process $exe -ArgumentList '--test-cfg', 'capPos=bottom' | Out-Null
 Start-Sleep -Milliseconds 600

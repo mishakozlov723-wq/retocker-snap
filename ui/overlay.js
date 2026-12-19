@@ -8,12 +8,22 @@
   const P = v => Math.round(v * dpr);
 
   // a page that cannot draw the frame closes itself instead of showing an empty window over the screen
-  RS.listen('shot', e => start(e.payload).catch(err => { RS.log('ovl start ' + err); state = 'off'; RS.invoke('ovl_hide').catch(() => {}); }));
-  RS.listen('abort', () => { if (window.ED) ED.abort(); if (state === 'off') return; state = 'off'; busy = false; clearTimeout(radT); clearTimeout(capT); st.reset(); root.classList.remove('ready'); });
+  let lastFrame = 0;
+  RS.listen('shot', e => {
+    const d = e.payload;
+    if (d.n <= lastFrame) return; // a delayed delivery or watchdog retry
+    lastFrame = d.n;
+    return start(d).catch(err => { if (D === d) { RS.log('ovl start ' + err); close(); } });
+  });
+  RS.listen('abort', e => {
+    if (e.payload && e.payload !== D?.n) return;
+    if (window.ED) ED.abort();
+    state = 'off'; busy = false; D = null;
+    clearTimeout(radT); clearTimeout(capT); clearFrame();
+  });
   setInterval(() => { if (state !== 'off') RS.invoke('ovl_alive').catch(() => {}); }, 1000);
   // Esc while the capsule is up and the keyboard is back in the app (caught by the keyboard hook)
   RS.listen('cap_esc', () => { if (state === 'capsule') capEnd('key Escape'); });
-  RS.listen('force', () => { root.classList.add('ready'); if (state === 'idle') st.intro(mx, my); });
   RS.listen('test_sel', e => {
     const [x, y, w, h, act] = String(e.payload || '').split(',');
     r = { x: +x / dpr, y: +y / dpr, w: +w / dpr, h: +h / dpr };
@@ -27,19 +37,36 @@
     if (c === 'open') openEd(); else if (window.ED) ED.test(c);
   });
 
+  let frameUrl = '', loading;
+  function clearFrame() {
+    root.classList.remove('ready');
+    loading?.abort(); loading = null;
+    st.reset(); st.releaseFrame();
+    if (frameUrl) URL.revokeObjectURL(frameUrl);
+    frameUrl = '';
+  }
   async function start(d) {
-    D = d; busy = false;
+    D = d; busy = false; state = 'off';
+    clearTimeout(radT); clearTimeout(capT);
     if (window.ED) { ED.abort(); ED.reset(); }
     const c = { ...RS.DEF, ...(d.cfg || {}) };
     dpr = window.devicePixelRatio || 1;
     const W = innerWidth, H = innerHeight;
     st.ai = !!(c.groqKey || '').trim();
-    st.reset();
-    root.classList.remove('ready');
+    clearFrame();
     const t0 = performance.now();
-    await Promise.race([st.frame('http://snap.localhost/frame?n=' + d.n, W, H, dpr), new Promise(res => setTimeout(res, 1500))]);
+    // Read the native BMP just once. The image layers, loupe and editor share
+    // one in-memory URL for this capture only, even when the window is hidden.
+    loading = new AbortController();
+    const response = await fetch('http://snap.localhost/frame?n=' + d.n, { signal: loading.signal, cache: 'no-store' });
+    if (!response.ok) throw new Error('frame ' + response.status);
+    const blob = await response.blob(), readMs = Math.round(performance.now() - t0);
+    if (D !== d) return;
+    frameUrl = URL.createObjectURL(blob);
+    await st.frame(frameUrl, W, H, dpr);
+    if (D !== d) return;
     const dt = Math.round(performance.now() - t0);
-    if (dt > 600) RS.log(`ovl frame ${d.n} took ${dt} ms`);
+    if (dt > 150) RS.log(`ovl frame ${d.n} took ${dt} ms (read ${readMs}, decode ${dt - readMs})`);
     st.cfg(c);
     a0 = null; r = null; drag = null; hov = null; state = 'idle';
     document.body.className = '';
@@ -47,16 +74,18 @@
     mx = (d.cur ? d.cur[0] : W * dpr / 2) / dpr; my = (d.cur ? d.cur[1] : H * dpr / 2) / dpr;
     const full = d.mode === 'full';
     // the dim is ready before the window shows and plays once it is really on screen
-    if (full) st.shadeOff(); else st.introPrep(mx, my);
+    if (full) st.shadeOff(); else st.introPrep();
     root.classList.add('ready');
     if (d.mode === 'text') st.hint(`${RS.ic('text-t')} Выдели текст — он сразу окажется в буфере <kbd>Esc</kbd>`);
     if (!full) idleMove();
-    try { await RS.invoke('ovl_ready', { n: d.n }); }
-    finally {
-      window.focus();
-      if (full) fullShot();
-      else { await painted(); if (state === 'idle' && D === d) st.intro(mx, my); }
-    }
+    await RS.invoke('ovl_ready', { n: d.n });
+    if (D !== d) return;
+    window.focus();
+    if (full) return fullShot();
+    // A drag can start before the first paint. It still needs the intro,
+    // otherwise the tint remains hidden for the whole selection.
+    await painted();
+    if (D === d && (state === 'idle' || state === 'drag' || state === 'adjust') && !busy) st.intro(mx, my);
   }
   // the window is really drawing (a frame went out), or 150 ms passed
   const painted = () => new Promise(res => {
@@ -369,8 +398,9 @@
   function close() {
     if (window.ED) ED.abort();
     state = 'off'; busy = false; clearTimeout(radT); clearTimeout(capT);
+    D = null;
+    root.classList.remove('ready');
     RS.invoke('ovl_hide').catch(() => {});
-    const d = D;
-    setTimeout(() => { if (D === d && state === 'off') { st.reset(); root.classList.remove('ready'); } }, 30);
+    clearFrame();
   }
 })();

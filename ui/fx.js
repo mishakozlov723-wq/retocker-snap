@@ -28,6 +28,8 @@
     const cx = $e('div', 'cx', el), cy = $e('div', 'cy', el);
     const fr = $e('div', 'fr', el);
     const lab = $e('div', 'lab', el);
+    lab.innerHTML = '<span></span><i>×</i><span></span>';
+    let labDigits = 0, labWidth = 0;
     const mag = $e('div', 'mag', el), g = $e('div', 'g', mag), hx = $e('div', 'hx', mag);
     const bar = $e('div', 'bar', el);
     const flash = $e('div', 'flash', el);
@@ -44,7 +46,12 @@
       st.url = url; st.W = W; st.H = H; st.dpr = dpr || 1;
       for (const i of [blur, sharp]) { i.src = url; i.style.width = W + 'px'; i.style.height = H + 'px'; }
       st.cv = null;
-      return Promise.all([blur, sharp].map(i => i.decode ? i.decode().catch(() => {}) : Promise.resolve()));
+      return blur.decode();
+    };
+    st.releaseFrame = () => {
+      blur.removeAttribute('src'); sharp.removeAttribute('src');
+      g.style.backgroundImage = '';
+      st.url = ''; st.cv = st.cvx = null;
     };
 
     st.cfg = c => {
@@ -110,9 +117,16 @@
       const mode = st.c.sizeLabel;
       if (mode === 'off' || r.w < 2 || r.h < 2) lab.classList.remove('on');
       else {
-        lab.innerHTML = `${Math.round(r.w * st.dpr)}<i>×</i>${Math.round(r.h * st.dpr)}`;
+        const w = String(Math.round(r.w * st.dpr)), h = String(Math.round(r.h * st.dpr));
+        if (lab.firstChild.textContent !== w) lab.firstChild.textContent = w;
+        if (lab.lastChild.textContent !== h) lab.lastChild.textContent = h;
         lab.classList.add('on');
-        const lw = lab.offsetWidth || 80;
+        // Tabular digits: remeasure only when the number of digits changes.
+        if (labDigits !== w.length + h.length) {
+          labDigits = w.length + h.length;
+          labWidth = lab.offsetWidth || 80;
+        }
+        const lw = labWidth;
         let x, y;
         if (mode === 'inside') { x = r.x + r.w - lw - 6; y = r.y + r.h - 28; if (r.w < lw + 12 || r.h < 34) { x = r.x + r.w + 6; y = r.y + r.h - 22; } }
         else { x = r.x; y = r.y - 28; if (y < 4) y = r.y + 6, x = r.x + 6; }
@@ -122,6 +136,8 @@
 
     st.hover = r => {
       if (st.adj) return;
+      const prev = st.r;
+      if (r && prev && r.x === prev.x && r.y === prev.y && r.w === prev.w && r.h === prev.h && fr.classList.contains('hov')) return;
       if (!r) { el.classList.add('nohole'); el.classList.remove('soft'); fr.style.visibility = 'hidden'; lab.classList.remove('on'); st.r = null; return; }
       el.classList.remove('nohole'); el.classList.add('soft'); fr.style.visibility = ''; fr.classList.add('hov');
       st.r = r; place();
@@ -210,6 +226,7 @@
     rad.addEventListener('pointerleave', () => st.onRadHover && st.onRadHover(false));
     const CHECK = '<svg viewBox="0 0 24 24"><path d="m5.5 12.5 4.2 4.2 8.8-9.2" pathLength="1"/></svg>';
     st.radOpen = async () => {
+      stopIntro();
       const c = st.c, r = st.r; if (!r) return;
       const D = Math.max(80, c.radSize || 132), RO = D / 2 + 34, M = RO + 30;
       const ccx = Math.max(M, Math.min(st.W - M, r.x + r.w / 2)), ccy = Math.max(M, Math.min(st.H - M, r.y + r.h / 2));
@@ -359,25 +376,38 @@
         $e('div', 'edp', gh).innerHTML = ED.penIcon();
       }
       const R = st._cap = { p, gh, T, radius, fmt, menu: p.querySelector('.text-menu'), pos };
-      const frame = (q, rad) => ({
-        transform: `translate3d(${q.x - T.x}px,${q.y - T.y}px,0)`,
-        width: q.w + 'px', height: q.h + 'px', borderRadius: rad + 'px'
-      });
-      const crop = q => {
-        const s = Math.max(q.w / r.w, q.h / r.h);
-        return { transform: `translate3d(${(q.w - r.w * s) / 2 - r.x * s}px,${(q.h - r.h * s) / 2 - r.y * s}px,0) scale(${s})` };
-      };
-      Object.assign(gh.style, { left: T.x + 'px', top: T.y + 'px' }, frame(T, radius));
-      Object.assign(sharp.style, crop(T));
+      // Keep one fixed crop during the flight. Its centre and scale move on
+      // the compositor. The inset narrows it to the thumbnail's aspect ratio
+      // without stretching pixels or relaying out the stage on every tick.
+      const scale = Math.max(T.w / r.w, T.h / r.h);
+      const dx = T.x + T.w / 2 - cx, dy = T.y + T.h / 2 - cy;
       const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 390;
-      const timing = { duration, easing: 'cubic-bezier(.27,.12,.17,1)' };
       const delay = duration * revealAt(r.x + r.w - T.x - T.w, gap);
       const reveal = p.animate([{ opacity: 0 }, { opacity: 1 }], {
         duration: duration * .25, delay, fill: 'backwards', easing: 'cubic-bezier(.2,.6,.35,1)'
       });
-      const box = gh.animate([frame(r, c.frameR), frame(T, radius)], timing);
-      const image = sharp.animate([crop(r), crop(T)], timing);
-      await Promise.allSettled([box.finished, image.finished, reveal.finished]);
+      const revealed = reveal.finished.catch(() => {});
+      Object.assign(gh.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
+      sharp.style.transform = `translate(${-r.x}px,${-r.y}px)`;
+      // Sample more densely at the small end of the move, where a pixel
+      // of inset represents a much larger distance on the source texture.
+      const frames = Array.from({ length: 33 }, (_, i) => {
+        const u = i / 32, t = scale < 1 ? 1 - (1 - u) ** 3 : u ** 3;
+        const s = 1 - t + scale * t;
+        const ix = Math.max(0, r.w * scale - T.w) * t / (2 * s);
+        const iy = Math.max(0, r.h * scale - T.h) * t / (2 * s);
+        const round = (c.frameR * (1 - t) + radius * t) / s;
+        return { offset: t, transform: `translate3d(${dx * t}px,${dy * t}px,0) scale(${s})`,
+          clipPath: `inset(${iy}px ${ix}px round ${round}px)` };
+      });
+      const move = gh.animate(frames, { duration, fill: 'both', easing: 'cubic-bezier(.27,.12,.17,1)' });
+      await move.finished.catch(() => {});
+      if (st._cap !== R) return;
+      // Retire the large moving layer and keep the exact hit box for the editor.
+      Object.assign(gh.style, { left: T.x + 'px', top: T.y + 'px', width: T.w + 'px', height: T.h + 'px', borderRadius: radius + 'px' });
+      sharp.style.transform = `translate(${T.w / 2 - cx * scale}px,${T.h / 2 - cy * scale}px) scale(${scale})`;
+      move.cancel();
+      await revealed;
       if (st._cap === R) {
         p.classList.add('ready');
         if (window.ED) gh.classList.add('edok');
@@ -419,36 +449,61 @@
       }
       cap.classList.remove('on'); cap.replaceChildren();
     }
-    st.shadeOff = () => { shade.style.opacity = 0; };
+    st.shadeOff = () => { stopIntro(); shade.style.opacity = 0; };
 
     st.hint = html => { if (html) hint.innerHTML = html; hint.classList.toggle('on', !!html); };
 
     const tint = el.querySelector('.tint');
-    st.introPrep = (cxp, cyp) => {
-      const c = st.c;
-      if (c.appear === 'none') return;
-      if (c.appear === 'zoom') el.style.opacity = 0;
-      else if (c.appear === 'wave') shade.style.clipPath = `circle(0px at ${cxp}px ${cyp}px)`;
+    let intro = null;
+    function stopIntro() {
+      if (intro) { intro.cancel(); intro = null; }
+      tint.classList.remove('wave');
+      el.classList.remove('entering');
+      el.style.opacity = ''; tint.style.opacity = '';
+      shade.style.opacity = ''; shade.style.clipPath = '';
+    }
+    st.introPrep = () => {
+      stopIntro();
+      if (st.c.appear === 'none' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      el.classList.add('entering');
+      if (st.c.appear === 'zoom') el.style.opacity = 0;
+      else if (st.c.blur || st.c.gray) shade.style.opacity = 0;
       else tint.style.opacity = 0;
     };
     st.intro = (cxp, cyp) => {
+      stopIntro();
       const c = st.c, ms = Math.max(40, c.appearMs);
-      const done = () => { el.style.opacity = ''; tint.style.opacity = ''; shade.style.clipPath = ''; };
-      setTimeout(done, ms * 2 + 400); // the dim always ends up on, even if an animation never reports back
-      if (c.appear === 'none') return done();
+      if (c.appear === 'none' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      el.classList.add('entering');
+      const target = c.blur || c.gray ? shade : tint;
+      let a;
       if (c.appear === 'wave') {
-        const R = Math.hypot(Math.max(cxp, st.W - cxp), Math.max(cyp, st.H - cyp));
-        const a = shade.animate ? shade.animate([{ clipPath: `circle(0px at ${cxp}px ${cyp}px)` }, { clipPath: `circle(${R}px at ${cxp}px ${cyp}px)` }], { duration: ms * 1.6, easing: 'cubic-bezier(.3,.7,.2,1)' }) : null;
-        shade.style.clipPath = '';
-        RS.anim(tint, { opacity: [0, 1] }, { duration: ms * 1.6 / 1000 });
-        return a ? a.finished.then(done, done) : done();
+        const R = Math.ceil(Math.hypot(Math.max(cxp, st.W - cxp), Math.max(cyp, st.H - cyp))) + 2;
+        const timing = { duration: ms * 1.6, easing: 'cubic-bezier(.3,.7,.2,1)', fill: 'both' };
+        // Keep the desktop texture stationary. Scale a small, solid circle on
+        // the compositor instead of clipping the whole desktop on every frame.
+        if (target === tint) {
+          const wave = scale => `translate3d(${cxp - 256}px,${cyp - 256}px,0) scale(${scale})`;
+          tint.classList.add('wave');
+          a = tint.animate([{ transform: wave(0), opacity: 0 }, { transform: wave(R / 256), opacity: 1 }], timing);
+        } else {
+          const circle = r => `circle(${r}px at ${cxp}px ${cyp}px)`;
+          a = shade.animate([{ clipPath: circle(0), opacity: 0 }, { clipPath: circle(R), opacity: 1 }], timing);
+        }
+      } else if (c.appear === 'zoom') {
+        a = el.animate([{ opacity: 0, transform: 'scale(1.015)' }, { opacity: 1, transform: 'scale(1)' }],
+          { duration: ms * 1.4, easing: 'cubic-bezier(.2,.8,.2,1)' });
+      } else {
+        a = target.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ms, easing: 'cubic-bezier(.2,.8,.2,1)' });
       }
-      if (c.appear === 'zoom') return RS.anim(el, { opacity: [0, 1], scale: [1.015, 1] }, RS.spring(ms * 1.4, 0)).then(done, done);
-      return RS.anim(tint, { opacity: [0, 1] }, { duration: ms / 1000, ease: [.2, .8, .2, 1] }).then(done, done);
+      intro = a;
+      const done = () => { if (intro === a) stopIntro(); };
+      return a.finished.then(done, done);
     };
 
     // the snapshot leaves the screen; target: where the corner card will be
     st.outro = async (kind, target) => {
+      stopIntro();
       const c = st.c, r = st.r;
       if (!r || kind === 'none') return;
       const gh = $e('div', 'ghost', el), gi = $e('img', '', gh);
@@ -488,6 +543,8 @@
     };
 
     st.reset = () => {
+      stopIntro();
+      labDigits = 0;
       st.r = null; st.adj = false;
       el.classList.add('nohole'); el.classList.remove('crs');
       fr.style.visibility = 'hidden'; fr.classList.remove('adj', 'hov');
@@ -576,9 +633,9 @@
       }
     }
     async function loop(id, quick = false) {
-      await st.frame(dk.url, W, H, dk.d);
-      st.cfg(get());
       const ok = () => alive && id === run;
+      try { await st.frame(dk.url, W, H, dk.d); }
+      catch (err) { if (ok()) throw err; }
       while (ok()) {
         const c = get();
         st.reset(); st.cfg(c);

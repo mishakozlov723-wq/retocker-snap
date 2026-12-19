@@ -43,7 +43,7 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 // Only this specific, unacknowledged frame may be retried. ACTIVE is already true
 // while the next screenshot is being captured, before SEQ has advanced.
 static PENDING: AtomicU64 = AtomicU64::new(0);
-static SHOT_START: Mutex<Option<(u64, std::time::Instant)>> = Mutex::new(None);
+static SHOT_START: Mutex<Option<(u64, std::time::Instant, cap::Capture)>> = Mutex::new(None);
 /// the last area, in screen pixels («повторить прошлую область»)
 static LAST: Mutex<Option<cap::R>> = Mutex::new(None);
 /// the preview of the last snapshot, for the corner card
@@ -75,22 +75,6 @@ fn apply_hotkeys() {
 
 // ---------------------------------------------------------------- the snapshot flow
 
-fn to_frame(r: cap::R, f: &cap::Frame) -> cap::R {
-  cap::R { x: r.x - f.x, y: r.y - f.y, w: r.w, h: r.h }
-}
-
-/// grab the screen into FRAME; returns its number
-fn grab() -> Result<u64, String> {
-  let t = std::time::Instant::now();
-  let f = cap::grab()?;
-  let n = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-  if hook::debug() || t.elapsed() > Duration::from_millis(100) {
-    logx::log(&format!("grab {}x{} in {} ms", f.w, f.h, t.elapsed().as_millis()));
-  }
-  *cap::FRAME.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, f));
-  Ok(n)
-}
-
 fn delay() {
   let s = cfg::num("delay", 0.0).clamp(0.0, 10.0);
   if s > 0.0 {
@@ -115,23 +99,24 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
     delay();
   }
   let started = std::time::Instant::now();
-  let n = match grab() {
-    Ok(n) => n,
+  let v = cap::virtual_screen();
+  let screens = cap::monitors();
+  let previous = cap::FRAME.lock().unwrap_or_else(|e| e.into_inner()).take().map(|(_, f)| f);
+  let (frame, capture) = match cap::grab(v, &screens, previous) {
+    Ok(snapshot) => snapshot,
     Err(e) => {
       logx::log(&format!("grab failed: {e}"));
       ACTIVE.store(false, Ordering::SeqCst);
       return;
     }
   };
+  let n = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+  let (fx, fy, fw, fh) = (frame.x, frame.y, frame.w, frame.h);
+  *cap::FRAME.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, frame));
   let grab_ms = started.elapsed().as_millis() as u64;
-  let (fx, fy, fw, fh) = {
-    let g = cap::FRAME.lock().unwrap_or_else(|e| e.into_inner());
-    let f = &g.as_ref().unwrap().1;
-    (f.x, f.y, f.w, f.h)
-  };
   let skip = [OVL.load(Ordering::SeqCst), CARD.load(Ordering::SeqCst), MAIN.load(Ordering::SeqCst)];
   let wins: Vec<Value> = cap::windows(&skip).into_iter().map(|w| json!({ "x": w.x - fx, "y": w.y - fy, "w": w.w, "h": w.h, "t": w.title })).collect();
-  let mons: Vec<Value> = cap::monitors().into_iter().map(|m| json!({ "x": m.x - fx, "y": m.y - fy, "w": m.w, "h": m.h, "p": m.primary })).collect();
+  let mons: Vec<Value> = screens.into_iter().map(|m| json!({ "x": m.x - fx, "y": m.y - fy, "w": m.w, "h": m.h, "p": m.primary })).collect();
   let (cx, cy) = win::cursor();
   let ov = h(&OVL);
   win::place(ov, RECT { left: fx, top: fy, right: fx + fw, bottom: fy + fh });
@@ -151,7 +136,7 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
   }
   payload["grabMs"] = json!(grab_ms);
   payload["prepareMs"] = json!(started.elapsed().as_millis() as u64);
-  *SHOT_START.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, started));
+  *SHOT_START.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, started, capture));
   PENDING.store(n, Ordering::SeqCst);
   let _ = app.emit_to("ovl", "shot", &payload);
   // if the page never answers (it crashed), don't leave the hotkey dead
@@ -302,17 +287,26 @@ fn quick(app: &AppHandle, kind: &str) {
     }
     return;
   };
-  if grab().is_err() {
-    return;
-  }
-  let fr = {
-    let g = cap::FRAME.lock().unwrap_or_else(|e| e.into_inner());
-    to_frame(r, &g.as_ref().unwrap().1)
+  // Capture only the requested pixels. Own this snapshot independently of
+  // FRAME so a second hotkey cannot change it while the worker is encoding.
+  let Some(area) = r.intersect(cap::virtual_screen()) else { return };
+  let (frame, timing) = match cap::grab(area, &[], None) {
+    Ok(snapshot) => snapshot,
+    Err(e) => {
+      logx::log(&format!("quick grab failed: {e}"));
+      return;
+    }
   };
+  let n = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+  logx::log(&format!("quick frame {n} size={}x{} alloc_us={} blit_us={}", area.w, area.h, timing.alloc_us, timing.blit_us));
   let action = cfg::str_("quickAction", "copy");
   let a = app.clone();
   std::thread::spawn(move || {
-    let _ = do_action(&a, fr, &action);
+    let t0 = std::time::Instant::now();
+    if let Some((w, hh, bgra)) = cap::crop(&frame, cap::R { x: 0, y: 0, ..area }) {
+      drop(frame);
+      let _ = finish_action(&a, &action, Snapshot { n, w, hh, bgra, screen: area, t0 });
+    }
   });
 }
 
@@ -429,18 +423,32 @@ fn read_text(w: u32, hh: u32, bgra: &[u8], ai: bool) -> Result<String, String> {
 /// crop, then copy / save / read the text; the corner card shows the result
 fn do_action(app: &AppHandle, r: cap::R, action: &str) -> Result<Value, String> {
   let t0 = std::time::Instant::now();
-  let (w, hh, bgra, screen) = {
+  let shot = {
     let g = cap::FRAME.lock().unwrap_or_else(|e| e.into_inner());
-    let (_, f) = g.as_ref().ok_or("нет снимка")?;
+    let (n, f) = g.as_ref().ok_or("нет снимка")?;
     let (w, hh, b) = cap::crop(f, r).ok_or("пустая область")?;
-    (w, hh, b, cap::R { x: r.x + f.x, y: r.y + f.y, w: r.w, h: r.h })
+    let screen = cap::R { x: r.x + f.x, y: r.y + f.y, w: r.w, h: r.h };
+    Snapshot { n: *n, w, hh, bgra: b, screen, t0 }
   };
+  finish_action(app, action, shot)
+}
+
+struct Snapshot {
+  n: u64,
+  w: u32,
+  hh: u32,
+  bgra: Vec<u8>,
+  screen: cap::R,
+  t0: std::time::Instant,
+}
+
+fn finish_action(app: &AppHandle, action: &str, shot: Snapshot) -> Result<Value, String> {
+  let Snapshot { n, w, hh, bgra, screen, t0 } = shot;
   *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(screen);
   let png = cap::encode(w, hh, &bgra, "png", 0)?;
   let thumb = cap::thumb(w, hh, &bgra, 720);
   *THUMB.lock().unwrap_or_else(|e| e.into_inner()) = thumb.clone();
   let id = if cfg::bool_("histOn", true) { hist::add(w, hh, &png, &thumb) } else { None };
-  let n = SEQ.load(Ordering::SeqCst);
   let mut out = json!({ "id": id, "w": w, "h": hh, "action": action, "thumb": format!("thumb?n={n}") });
   let owner = h(&MAIN);
   let ai = action == "ai";
@@ -503,10 +511,15 @@ struct Rect {
 #[tauri::command]
 fn ovl_ready(n: u64) {
   if PENDING.compare_exchange(n, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() && ACTIVE.load(Ordering::SeqCst) {
+    let show = std::time::Instant::now();
     ovl_show_now();
-    if let Some((id, start)) = SHOT_START.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    if let Some((id, start, capture)) = SHOT_START.lock().unwrap_or_else(|e| e.into_inner()).take() {
       if id == n {
-        logx::log(&format!("ovl frame {n} capture_to_show_ms={}", start.elapsed().as_millis()));
+        logx::log(&format!(
+          "ovl frame {n} capture_to_show_ms={} dib_reuse={} retried={} alloc_us={} blit_us={} show_us={}",
+          start.elapsed().as_millis(), u8::from(capture.reused), u8::from(capture.retried),
+          capture.alloc_us, capture.blit_us, show.elapsed().as_micros()
+        ));
       }
     }
   }

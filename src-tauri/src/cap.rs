@@ -1,7 +1,8 @@
-//! The screen picture: one GDI BitBlt of the whole virtual screen (all monitors) into memory, the frozen
-//! frame the overlay shows (as a BMP, decoded almost for free), crops, the window rectangles for snapping,
-//! and encoding to PNG / JPEG / WebP.
+//! Capture into a top-down DIB. The DIB itself is the frozen frame.
+//! The overlay, BMP fallback and crop readers borrow it under FRAME.
+use std::ptr::NonNull;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use serde::Serialize;
 use windows::core::BOOL;
@@ -10,19 +11,36 @@ use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+struct Dib {
+  bitmap: HBITMAP,
+  bits: NonNull<u8>,
+  len: usize,
+}
+
+// SAFETY: the bitmap is exclusively owned, never selected into a DC across
+// threads. Each write finishes with GdiFlush and DC teardown before transfer.
+// FRAME serializes readers; a new grab removes the bitmap before modifying it.
+unsafe impl Send for Dib {}
+
+impl Drop for Dib {
+  fn drop(&mut self) {
+    unsafe { let _ = DeleteObject(HGDIOBJ(self.bitmap.0)); }
+  }
+}
+
 pub struct Frame {
   pub x: i32,
   pub y: i32,
   pub w: i32,
   pub h: i32,
-  /// top-down BGRA, alpha forced to 255
-  pub bgra: Vec<u8>,
+  layout: Vec<Mon>,
+  dib: Dib,
 }
 
-/// the current frozen frame and a number that changes with every new one
+/// The current frozen frame and a number that changes with every new one.
 pub static FRAME: Mutex<Option<(u64, Frame)>> = Mutex::new(None);
 
-#[derive(Serialize, Clone, Copy, Debug)]
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct R {
   pub x: i32,
   pub y: i32,
@@ -41,17 +59,24 @@ pub fn virtual_screen() -> R {
   }
 }
 
-pub fn grab() -> Result<Frame, String> {
-  let v = virtual_screen();
-  if v.w <= 0 || v.h <= 0 {
-    return Err("no screen".into());
+impl R {
+  pub fn intersect(self, other: R) -> Option<R> {
+    let x = self.x.max(other.x);
+    let y = self.y.max(other.y);
+    let right = self.x.saturating_add(self.w).min(other.x.saturating_add(other.w));
+    let bottom = self.y.saturating_add(self.h).min(other.y.saturating_add(other.h));
+    if right <= x || bottom <= y { return None; }
+    Some(R { x, y, w: right - x, h: bottom - y })
   }
-  unsafe {
-    let sdc = GetDC(None);
-    if sdc.is_invalid() {
-      return Err("GetDC failed".into());
+}
+
+impl Frame {
+  fn allocate(v: R, layout: Vec<Mon>) -> Result<Self, String> {
+    if v.w <= 0 || v.h <= 0 { return Err("no screen".into()); }
+    let bytes = v.w as u64 * v.h as u64 * 4;
+    if bytes > isize::MAX as u64 || bytes > (u32::MAX - 54) as u64 {
+      return Err("desktop too large".into());
     }
-    let mdc = CreateCompatibleDC(Some(sdc));
     let mut bmi = BITMAPINFO::default();
     bmi.bmiHeader = BITMAPINFOHEADER {
       biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -62,43 +87,117 @@ pub fn grab() -> Result<Frame, String> {
       biCompression: BI_RGB.0,
       ..Default::default()
     };
-    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    let bmp = match CreateDIBSection(Some(mdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-      Ok(b) => b,
-      Err(e) => {
-        let _ = DeleteDC(mdc);
-        ReleaseDC(None, sdc);
-        return Err(format!("CreateDIBSection: {e}"));
-      }
-    };
-    let old = SelectObject(mdc, HGDIOBJ(bmp.0));
-    let r = BitBlt(mdc, 0, 0, v.w, v.h, Some(sdc), v.x, v.y, SRCCOPY | CAPTUREBLT);
-    let n = (v.w as usize) * (v.h as usize) * 4;
-    let mut out = Vec::with_capacity(n);
-    if r.is_ok() && !bits.is_null() {
-      out.extend_from_slice(std::slice::from_raw_parts(bits as *const u8, n));
+    unsafe {
+      let mut ptr = std::ptr::null_mut();
+      let bitmap = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut ptr, None, 0)
+        .map_err(|e| format!("CreateDIBSection: {e}"))?;
+      let Some(bits) = NonNull::new(ptr.cast::<u8>()) else {
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        return Err("empty DIB".into());
+      };
+      // Initialize even gaps between monitors. Rebuild when their layout changes.
+      bits.as_ptr().write_bytes(0, bytes as usize);
+      let dib = Dib { bitmap, bits, len: bytes as usize };
+      Ok(Self { x: v.x, y: v.y, w: v.w, h: v.h, layout, dib })
     }
-    SelectObject(mdc, old);
-    let _ = DeleteObject(HGDIOBJ(bmp.0));
-    let _ = DeleteDC(mdc);
-    ReleaseDC(None, sdc);
-    if let Err(e) = r {
-      return Err(format!("BitBlt: {e}"));
-    }
-    if out.len() != n {
-      return Err("empty frame".into());
-    }
-    for px in out.chunks_exact_mut(4) {
-      px[3] = 255;
-    }
-    Ok(Frame { x: v.x, y: v.y, w: v.w, h: v.h, bgra: out })
   }
+
+  /// GDI's fourth byte is unspecified. The readers force it opaque while
+  /// copying to WebView2, exporting a crop or building a fallback BMP.
+  pub fn bgrx(&self) -> &[u8] {
+    // SAFETY: allocation is initialized, unselected, and alive through &self.
+    unsafe { std::slice::from_raw_parts(self.dib.bits.as_ptr(), self.dib.len) }
+  }
+
+  fn matches(&self, v: R, layout: &[Mon]) -> bool {
+    (self.x, self.y, self.w, self.h) == (v.x, v.y, v.w, v.h) && !layout.is_empty() && self.layout == layout
+  }
+
+  fn blit(&mut self, src: HDC) -> Result<(), String> {
+    unsafe {
+      let dc = CreateCompatibleDC(Some(src));
+      if dc.is_invalid() { return Err("CreateCompatibleDC failed".into()); }
+      let old = SelectObject(dc, HGDIOBJ(self.dib.bitmap.0));
+      if old.is_invalid() {
+        let _ = DeleteDC(dc);
+        return Err("SelectObject failed".into());
+      }
+      let result = BitBlt(dc, 0, 0, self.w, self.h, Some(src), self.x, self.y, SRCCOPY | CAPTUREBLT);
+      SelectObject(dc, old);
+      let flushed = GdiFlush().as_bool();
+      let _ = DeleteDC(dc);
+      result.map_err(|e| format!("BitBlt: {e}"))?;
+      if !flushed { return Err("GdiFlush failed".into()); }
+      Ok(())
+    }
+  }
+
+  fn refresh(&mut self) -> Result<(), String> {
+    unsafe {
+      let src = GetDC(None);
+      if src.is_invalid() { return Err("GetDC failed".into()); }
+      let result = self.blit(src);
+      ReleaseDC(None, src);
+      result
+    }
+  }
+}
+
+pub struct Capture {
+  pub reused: bool,
+  pub retried: bool,
+  pub alloc_us: u128,
+  pub blit_us: u128,
+}
+
+pub fn grab(v: R, layout: &[Mon], previous: Option<Frame>) -> Result<(Frame, Capture), String> {
+  capture_with(v, layout, previous, Frame::refresh)
+}
+
+/// Always refresh the pixels, even for an identical desktop geometry. Only
+/// the storage survives a capture. A failed refresh never publishes old data.
+fn capture_with(
+  v: R,
+  layout: &[Mon],
+  previous: Option<Frame>,
+  mut fill: impl FnMut(&mut Frame) -> Result<(), String>,
+) -> Result<(Frame, Capture), String> {
+  let start = Instant::now();
+  let cached = previous.filter(|f| f.matches(v, layout));
+  let mut timing = Capture { reused: cached.is_some(), retried: false, alloc_us: 0, blit_us: 0 };
+  let mut frame = match cached {
+    Some(f) => f,
+    None => Frame::allocate(v, layout.to_vec())?,
+  };
+  timing.alloc_us = start.elapsed().as_micros();
+  loop {
+    let blit = Instant::now();
+    let result = fill(&mut frame);
+    timing.blit_us += blit.elapsed().as_micros();
+    match result {
+      Ok(()) => return Ok((frame, timing)),
+      Err(e) if !timing.reused => return Err(e),
+      Err(_) => {
+        let alloc = Instant::now();
+        drop(frame);
+        frame = Frame::allocate(v, layout.to_vec())?;
+        timing.alloc_us += alloc.elapsed().as_micros();
+        timing.reused = false;
+        timing.retried = true;
+      }
+    }
+  }
+}
+
+fn append_opaque(out: &mut Vec<u8>, src: &[u8]) {
+  debug_assert_eq!(src.len() % 4, 0);
+  out.extend(src.as_chunks::<4>().0.iter().flat_map(|&[b, g, r, _]| [b, g, r, 255]));
 }
 
 /// the frame as a 32-bit top-down BMP (what the overlay's <img> loads)
 pub fn bmp(f: &Frame) -> Vec<u8> {
-  let data = f.bgra.len() as u32;
-  let mut b = Vec::with_capacity(54 + f.bgra.len());
+  let data = f.bgrx().len() as u32;
+  let mut b = Vec::with_capacity(54 + f.bgrx().len());
   b.extend_from_slice(b"BM");
   b.extend_from_slice(&(54 + data).to_le_bytes());
   b.extend_from_slice(&0u32.to_le_bytes());
@@ -114,7 +213,7 @@ pub fn bmp(f: &Frame) -> Vec<u8> {
   b.extend_from_slice(&2835u32.to_le_bytes());
   b.extend_from_slice(&0u32.to_le_bytes());
   b.extend_from_slice(&0u32.to_le_bytes());
-  b.extend_from_slice(&f.bgra);
+  append_opaque(&mut b, f.bgrx());
   b
 }
 
@@ -122,8 +221,8 @@ pub fn bmp(f: &Frame) -> Vec<u8> {
 pub fn crop(f: &Frame, r: R) -> Option<(u32, u32, Vec<u8>)> {
   let x0 = r.x.clamp(0, f.w);
   let y0 = r.y.clamp(0, f.h);
-  let x1 = (r.x + r.w).clamp(0, f.w);
-  let y1 = (r.y + r.h).clamp(0, f.h);
+  let x1 = r.x.saturating_add(r.w).clamp(0, f.w);
+  let y1 = r.y.saturating_add(r.h).clamp(0, f.h);
   if x1 - x0 < 1 || y1 - y0 < 1 {
     return None;
   }
@@ -131,7 +230,7 @@ pub fn crop(f: &Frame, r: R) -> Option<(u32, u32, Vec<u8>)> {
   let mut out = Vec::with_capacity(w * h * 4);
   for y in y0 as usize..y1 as usize {
     let s = (y * f.w as usize + x0 as usize) * 4;
-    out.extend_from_slice(&f.bgra[s..s + w * 4]);
+    append_opaque(&mut out, &f.bgrx()[s..s + w * 4]);
   }
   Some((w as u32, h as u32, out))
 }
@@ -246,7 +345,7 @@ pub fn windows(skip: &[isize]) -> Vec<Win> {
   acc.v
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, PartialEq, Eq)]
 pub struct Mon {
   pub x: i32,
   pub y: i32,
@@ -276,4 +375,76 @@ pub fn monitors() -> Vec<Mon> {
 /// where the current frozen frame starts on the virtual screen (0,0 if there is none)
 pub fn frame_origin() -> (i32, i32) {
   FRAME.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, f)| (f.x, f.y)).unwrap_or((0, 0))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  const AREA: R = R { x: 0, y: 0, w: 3, h: 2 };
+  const MON: Mon = Mon { x: 0, y: 0, w: 3, h: 2, primary: true };
+
+  #[test]
+  fn clips_to_actual_desktop_including_negative_origins() {
+    let desktop = R { x: -1440, y: -600, w: 4000, h: 2560 };
+    let r = R { x: -1450, y: -620, w: 610, h: 450 };
+    assert_eq!(r.intersect(desktop), Some(R { x: -1440, y: -600, w: 600, h: 430 }));
+    assert_eq!(R { x: 2560, ..r }.intersect(desktop), None);
+    assert_eq!(R { x: 2559, y: 1959, ..r }.intersect(desktop), Some(R { x: 2559, y: 1959, w: 1, h: 1 }));
+    assert!(Frame::allocate(R { w: 0, ..AREA }, vec![]).is_err());
+    assert!(Frame::allocate(R { w: i32::MAX, ..AREA }, vec![]).is_err());
+  }
+
+  #[test]
+  fn reused_bitmap_tracks_new_pixels_and_exports_opaque_crops() {
+    // All GDI reads here come from a synthetic, in-memory bitmap.
+    let src = Frame::allocate(AREA, vec![]).unwrap();
+    let mut previous = None;
+    for i in [13, 42, 127] {
+      let pixels = [
+        i, 2, 3, 0, 4, 5, 6, 12, 7, 8, 9, 255,
+        9, 8, 7, 42, 6, 5, 4, 0, 3, 2, i, 1,
+      ];
+      let (f, t) = unsafe {
+        src.dib.bits.as_ptr().copy_from_nonoverlapping(pixels.as_ptr(), pixels.len());
+        let dc = CreateCompatibleDC(None);
+        assert!(!dc.is_invalid());
+        let old = SelectObject(dc, HGDIOBJ(src.dib.bitmap.0));
+        assert!(!old.is_invalid());
+        let result = capture_with(AREA, &[MON], previous, |dst| dst.blit(dc));
+        SelectObject(dc, old);
+        let _ = DeleteDC(dc);
+        result.unwrap()
+      };
+      assert_eq!(t.reused, i != 13);
+      assert!(!t.retried);
+      let mut expected = pixels;
+      for p in expected.chunks_exact_mut(4) { p[3] = 255; }
+      assert_eq!(&bmp(&f)[54..], &expected);
+      assert_eq!(crop(&f, AREA).unwrap().2, expected);
+      assert_eq!(crop(&f, R { x: 1, y: 1, ..AREA }), Some((2, 1, expected[16..].to_vec())));
+      assert!(crop(&f, R { x: 4, ..AREA }).is_none());
+      // Cross-thread access is serialized by moving the unselected DIB.
+      previous = Some(std::thread::spawn(move || {
+        assert_eq!(&bmp(&f)[54..], &expected);
+        f
+      }).join().unwrap());
+    }
+  }
+
+  #[test]
+  fn reject_moved_monitors_and_never_serve_a_failed_capture() {
+    let frame = Frame::allocate(AREA, vec![MON]).unwrap();
+    assert!(!frame.matches(AREA, &[Mon { x: 1, ..MON }]));
+    assert!(!frame.matches(R { y: -1, ..AREA }, &[MON]));
+    assert!(!frame.matches(AREA, &[]));
+    let mut calls = 0;
+    let (frame, t) = capture_with(AREA, &[MON], Some(frame), |_| {
+      calls += 1;
+      if calls == 1 { Err("stale".into()) } else { Ok(()) }
+    }).unwrap();
+    assert!(t.retried && !t.reused);
+    assert_eq!(calls, 2);
+    assert!(capture_with(AREA, &[MON], Some(frame), |_| Err("no frame".into())).is_err());
+  }
 }

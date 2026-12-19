@@ -181,6 +181,18 @@ foreach ($gap in 0, 60, 120, 0, 350, 520) {
   if ((Vis 'Retocker Snap — выделение') -eq $true) { throw 'Burst capture did not close' }
   Log "burst $burst opened in $shown ms, selected after $gap ms, closed in $($timer.ElapsedMilliseconds) ms"
 }
+# The previous area must be captured on its own, without opening the overlay.
+[System.Windows.Forms.Clipboard]::Clear()
+Start-Process $exe -ArgumentList '--test-shot', 'last' | Out-Null
+$timer = [Diagnostics.Stopwatch]::StartNew()
+do {
+  Start-Sleep -Milliseconds 100
+  $lastImage = [System.Windows.Forms.Clipboard]::GetImage()
+} while (!$lastImage -and $timer.ElapsedMilliseconds -lt 4000)
+if (!$lastImage -or $lastImage.Width -ne 720 -or $lastImage.Height -ne 426) { throw 'Last area has incorrect clipboard dimensions' }
+$lastImage.Dispose()
+if ((Vis 'Retocker Snap — выделение') -eq $true) { throw 'Unexpected overlay on quick capture' }
+Log 'quick: previous area 720x426 copied without overlay'
 Start-Process $exe -ArgumentList '--test-cfg', 'capStyle=focus' | Out-Null
 Start-Process $exe -ArgumentList '--test-cfg', 'capPos=bottom' | Out-Null
 Start-Sleep -Milliseconds 600
@@ -221,6 +233,9 @@ if (Test-Path $logf) { Get-Content $logf | ForEach-Object { Log $_ } } else { Lo
 # would pass a visual test while regressing capture latency.
 $trace = Get-Content $logf -Raw
 if ($trace -notmatch 'path=shared reuse=1') { throw 'No acknowledged shared frame was reused' }
+if ($trace -notmatch 'dib_reuse=1 retried=0') { throw 'Desktop bitmap was never reused' }
+if ($trace -notmatch 'quick frame \d+ size=720x426 ') { throw 'Quick capture did not use an isolated region' }
+if ($trace -match 'grab failed:|overlay did not answer:') { throw 'Capture failed or timed out' }
 foreach ($phase in 'wave', 'mini-in', 'focus-in') {
   if ($trace -notmatch "anim frame=\d+ phase=$phase .*max_ms=") { throw "Missing animation trace for $phase" }
 }

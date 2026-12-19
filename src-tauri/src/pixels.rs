@@ -1,4 +1,4 @@
-//! Read-only WebView2 transfer. The original BGRA stays with Snap.
+//! Read-only WebView2 transfer. The original BGRX stays with Snap.
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -60,7 +60,7 @@ fn post(view: tauri::webview::PlatformWebview, n: u64, released: u64) -> Result<
   let frame = cap::FRAME.lock().unwrap_or_else(|e| e.into_inner());
   let (_, f) = frame.as_ref().filter(|(id, _)| *id == n).ok_or("expired")?;
   let (w, h) = (f.w, f.h);
-  let len = f.bgra.len();
+  let len = f.bgrx().len();
   if w <= 0 || h <= 0 || len as u64 != w as u64 * h as u64 * 4 {
     return Err("dimensions".into());
   }
@@ -76,7 +76,7 @@ fn post(view: tauri::webview::PlatformWebview, n: u64, released: u64) -> Result<
     return Err("mapping".into());
   }
   // Exactly len writable bytes, before posting to JS. No reference escapes.
-  copy_rgba(unsafe { std::slice::from_raw_parts_mut(ptr, len) }, &f.bgra);
+  copy_rgba(unsafe { std::slice::from_raw_parts_mut(ptr, len) }, f.bgrx());
   drop(frame);
   let meta = serde_json::json!({"kind":"snap-rgba","n":n,"w":w,"h":h,"reused":reused,"packMs":t.elapsed().as_millis() as u64});
   unsafe {

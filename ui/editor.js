@@ -220,7 +220,7 @@
     if (o.thumb) o.thumb.style.visibility = 'hidden';
     gh.style.visibility = '';
     RS.anim(bg, { opacity: 1 }, { duration: .3, ease: [.3, 0, .2, 1] });
-    await morph(gh, o.T, E.lay, THUMB_R, RAD, SP_OPEN, (w, h) => cover(gi, w, h, PA));
+    await morph(gh, o.T, E.lay, o.thumbRadius ?? THUMB_R, RAD, SP_OPEN, (w, h) => cover(gi, w, h, PA));
     await load;
     if (!E) return;
     render();
@@ -1055,7 +1055,7 @@
     E.view.classList.remove('on');
     fadeOut(E.opt); fadeOut(E.bar); RS.anim(E.toast, { opacity: 0 }, { duration: .12 });
     RS.anim(E.bg, { opacity: 0 }, { duration: .34, ease: [.3, 0, .2, 1] });
-    await morph(gh, E.lay, o.T, RAD, THUMB_R, SP_CLOSE, (w, h) => cover(c, w, h, A));
+    await morph(gh, E.lay, o.T, RAD, o.thumbRadius ?? THUMB_R, SP_CLOSE, (w, h) => cover(c, w, h, A));
     if (!E) return;
     // the capsule thumbnail shows the edited picture from now on
     if (edited && o.thumb) {

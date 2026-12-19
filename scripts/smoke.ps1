@@ -156,6 +156,7 @@ Log "editor: overlay visible $(Vis 'Retocker Snap — выделение')"
 [W]::keybd_event(0x1B, 0x01, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [W]::keybd_event(0x1B, 0x01, 2, [UIntPtr]::Zero)
 Start-Sleep -Milliseconds 900
 Log "editor: overlay after Esc: $(Vis 'Retocker Snap — выделение')"
+Start-Process $exe -ArgumentList '--test-cfg', 'capStyle=focus' | Out-Null
 Start-Process $exe -ArgumentList '--test-cfg', 'capPos=bottom' | Out-Null
 Start-Sleep -Milliseconds 600
 Start-Process $exe -ArgumentList '--test-shot', 'full' | Out-Null

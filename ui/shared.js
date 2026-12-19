@@ -15,7 +15,8 @@
     sizeLabel: 'corner', snapWin: true,
     // toolbar & after the shot
     toolbar: 'auto', instantAction: 'copy', barStyle: 'pill', barLabels: false,
-    radAct: 'copy', radSize: 132, radSec: 3, radLabels: false, radThumb: true, radSpin: 'fan', capAct: 'copy', capPos: 'place', capSec: 3,
+    radAct: 'copy', radSize: 132, radSec: 3, radLabels: false, radThumb: true, radSpin: 'fan',
+    capStyle: 'mini', capAct: 'copy', capPos: 'place', capSec: 3,
     post: 'fly', postMs: 460, bounce: 25, flash: false,
     cardOn: true, cardPos: 'br', cardSec: 4, quickAction: 'copy', saveAlsoCopy: true, copyAlsoSave: false,
     // saving

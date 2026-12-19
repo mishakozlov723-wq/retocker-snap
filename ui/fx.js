@@ -36,7 +36,7 @@
     const cap = $e('div', 'rad', el);
     const st = { el, W: 0, H: 0, dpr: 1, url: '', r: null, adj: false, c: {}, ai: false, onAct: null, cv: null, cvx: null };
     // load every font weight the capsule uses right away, so it never measures or paints with a fallback font
-    const FONTS = ['600 12px Manrope', '650 10.5px Manrope', '700 12px Manrope', '750 12.5px Manrope', '800 12px Manrope'];
+    const FONTS = ['600 12px Manrope', '600 11.5px Manrope', '750 14px Manrope'];
     const fontsReady = () => document.fonts ? Promise.all(FONTS.map(f => document.fonts.load(f).catch(() => {}))) : Promise.resolve();
     fontsReady();
 
@@ -68,7 +68,7 @@
       mag.classList.toggle('sq', c.magShape === 'square');
       buildFrame();
       buildBar();
-      if (st.r) place();
+      if (st.r && !st._cap) place();
     };
 
     function buildFrame() {
@@ -278,92 +278,147 @@
       rad.classList.remove('on'); rad.innerHTML = '';
     };
 
-    // ---------------- the capsule: the selection flows into a pill with the result and a few buttons
-    cap.addEventListener('pointerdown', e => e.stopPropagation());
-    cap.addEventListener('click', e => { const b = e.target.closest('button'); if (b && st.onCap) st.onCap(b.dataset.a); });
-    cap.addEventListener('pointerenter', () => st.onCapHover && st.onCapHover(true));
-    cap.addEventListener('pointerleave', () => st.onCapHover && st.onCapHover(false));
-    const CAPS = { copy: ['copy', 'Копировать', 'Изображение скопировано'], save: ['floppy-disk', 'Сохранить', 'Сохранено'], ocr: ['text-t', 'Текст', 'Текст скопирован'], ai: ['sparkle', 'ИИ', 'Ответ ИИ скопирован'] };
-    const hoverFx = b => {
-      const x = b.classList.contains('x');
-      const tw = { duration: .14, ease: [.3, 0, .2, 1] };
-      const on = x ? { backgroundColor: 'rgba(255,122,107,.9)', color: '#ffffff' } : { backgroundColor: 'rgba(255,255,255,.16)' };
-      const off = x ? { backgroundColor: 'rgba(255,255,255,0)', color: 'rgba(255,255,255,.5)' } : { backgroundColor: 'rgba(255,255,255,.07)' };
-      b.addEventListener('pointerenter', () => RS.anim(b, on, tw));
-      b.addEventListener('pointerleave', () => RS.anim(b, off, tw));
-      b.addEventListener('pointerdown', () => RS.anim(b, { backgroundColor: x ? 'rgba(255,122,107,1)' : 'rgba(255,255,255,.24)' }, { duration: .08 }));
-      b.addEventListener('pointerup', () => RS.anim(b, on, tw));
+    // The plate has its final size from the first frame. Only the captured image moves.
+    const capActions = {
+      copy: ['copy', 'Копировать', 'Скопировано'], save: ['floppy-disk', 'Сохранить', 'Сохранено'],
+      edit: ['pencil-simple', 'Редактировать'], close: ['x', 'Закрыть'],
+      ocr: ['text-t', 'Скопировать текст', 'Текст скопирован'], ai: ['sparkle', 'Текст через ИИ', 'Ответ ИИ скопирован']
     };
-    st.capOpen = async (pos, mons, first) => {
+    function capButton(id, label = false) {
+      const [icon, title] = capActions[id];
+      return `<button data-a="${id}" aria-label="${title}">${RS.ic(icon)}${label ? title : ''}</button>`;
+    }
+    function textMenu(show) {
+      const R = st._cap;
+      if (!R || R.menu.hidden === !show) return;
+      R.menu.hidden = !show;
+      if (st.onCapMenu) st.onCapMenu();
+    }
+    cap.addEventListener('pointerdown', e => e.stopPropagation());
+    cap.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      if (st._cap && st.onCap) textMenu(st._cap.menu.hidden);
+    });
+    cap.addEventListener('click', e => {
+      const b = e.target.closest('[data-a]');
+      textMenu(false);
+      if (b && st.onCap) st.onCap(b.dataset.a);
+    });
+    cap.addEventListener('pointerenter', () => st.onCapHover && st.onCapHover(true));
+    cap.addEventListener('pointerleave', () => {
+      textMenu(false);
+      if (st.onCapHover) st.onCapHover(false);
+    });
+
+    // Invert the travel curve at the point where the image clears the first control.
+    // The plate fades in as one layer, so a moving crop never uncovers icons one by one.
+    function revealAt(distance, gap) {
+      const need = 1 - Math.max(0, gap - 1) / Math.max(1, distance);
+      const cubic = (t, a, b) => 3 * (1 - t) ** 2 * t * a + 3 * (1 - t) * t * t * b + t ** 3;
+      let lo = 0, hi = 1;
+      for (let i = 0; i < 12; i++) {
+        const mid = (lo + hi) / 2;
+        if (cubic(mid, .12, 1) < need) lo = mid; else hi = mid;
+      }
+      return Math.min(.94, Math.max(.57, cubic(hi, .27, .17)));
+    }
+    st.capOpen = async (pos, mons) => {
       const c = st.c, r = st.r; if (!r) return;
       fr.style.visibility = 'hidden'; lab.classList.remove('on'); st.bar(false); mag.classList.remove('on'); el.classList.remove('crs', 'soft');
+      // Remove the selection tint in the same frame as the cutout. Never tint the whole screen.
+      st.shadeOff();
       el.classList.add('nohole');
-      const acts = ['copy', 'save', 'ocr', 'ai'].filter(a => a !== first && (a !== 'ai' || st.ai));
-      const msg = !first || first === 'none' ? 'Снимок готов' : CAPS[first][2];
-      const p = $e('div', 'cp', cap);
-      p.innerHTML = `<div class="cpb"></div><div class="cpi"><span class="ck">${CHECK}<i></i></span><span class="ct"><b>${msg}</b><small>${Math.round(r.w * st.dpr)} × ${Math.round(r.h * st.dpr)}</small></span>` +
-        acts.map(a => `<button class="cb${a === 'ai' ? ' i' : ''}" data-a="${a}" title="${CAPS[a][1]}">${RS.ic(CAPS[a][0])}${a === 'ai' ? '' : `<span>${CAPS[a][1]}</span>`}</button>`).join('') +
-        `<button class="cb i x" data-a="close" title="Закрыть">${RS.ic('x')}</button></div>`;
-      const inner = p.querySelector('.cpi'), bg = p.querySelector('.cpb');
-      inner.querySelectorAll('.cb').forEach(hoverFx);
-      cap.classList.add('on'); // the layer is hidden until then, and a hidden pill measures as zero
-      // the font must be there before measuring, or the last button gets cut off
-      await Promise.race([fontsReady(), new Promise(res => setTimeout(res, 400))]);
-      const Wc = Math.max(420, Math.ceil(inner.getBoundingClientRect().width) + 2), Hc = 60;
-      // the content keeps its final size and sits in the middle of the moving pill: it only fades in, as a whole
-      inner.style.width = Wc + 'px'; inner.style.left = `calc(50% - ${Wc / 2}px)`; inner.style.top = `calc(50% - ${Hc / 2}px)`;
+      const mini = c.capStyle !== 'focus', fmt = c.saveFmt === 'jpg' ? 'JPG' : 'PNG';
+      const pixels = (x, w) => Math.max(1, Math.round((x + w) * st.dpr) - Math.round(x * st.dpr));
+      const p = $e('div', 'cp ' + (mini ? 'mini' : 'focus'), cap);
+      p.innerHTML = `<div class="slot"></div>
+        <div class="ct"><b><i class="ck">${RS.ic('check', 'bold')}</i>Снимок готов</b><small>${pixels(r.x, r.w)} × ${pixels(r.y, r.h)} · ${fmt}</small></div>
+        <div class="actions">${capButton('copy')}${capButton('save')}${capButton('edit')}<i></i>${capButton('close')}</div>
+        <div class="text-menu" hidden>${capButton('ocr', true)}${st.ai ? capButton('ai', true) : ''}</div>
+        <div class="result" role="status"></div>`;
+      cap.classList.add('on');
+      const Wc = p.offsetWidth, Hc = p.offsetHeight;
       const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
       const m = (mons || []).find(q => cx >= q.x && cy >= q.y && cx < q.x + q.w && cy < q.y + q.h) || { x: 0, y: 0, w: st.W, h: st.H };
       let x = cx - Wc / 2, y = cy - Hc / 2;
       if (pos === 'bottom') { x = m.x + m.w / 2 - Wc / 2; y = m.y + m.h - Hc - Math.max(16, Math.min(72, m.h * .08)); }
       else if (pos === 'top') { x = m.x + m.w / 2 - Wc / 2; y = m.y + Math.max(12, Math.min(48, m.h * .05)); }
       x = Math.max(m.x + 10, Math.min(m.x + m.w - Wc - 10, x)); y = Math.max(m.y + 10, Math.min(m.y + m.h - Hc - 10, y));
-      const C = { x, y, w: Wc, h: Hc }, T = { x: x + 8, y: y + 8, w: 68, h: 44 };
-      const gh = $e('div', 'ghost cpg', cap), gi = $e('img', '', gh);
-      gi.src = st.url; gi.style.width = st.W + 'px'; gi.style.height = st.H + 'px';
-      inner.style.opacity = 0;
-      const R = st._cap = { p, gh, inner, pos, C, T };
-      cap.classList.add('on');
-      const L = (a, b, t) => a + (b - a) * t;
-      const ms = Math.max(260, c.postMs * 1.15);
-      if (c.flash) RS.anim(flash, { opacity: [0, .7, 0] }, { duration: .26 });
-      const so = +getComputedStyle(shade).opacity;
-      if (so > 0) RS.anim(shade, { opacity: [so, 0] }, { duration: Math.min(.4, ms / 1000), ease: [.3, 0, .2, 1] });
-      await morphBox(gh, gi, r, T, c.frameR, 13, RS.spring(ms, Math.min(c.bounce || 0, 22)), t => {
-        const q = Math.max(0, Math.min(1, t));
-        p.style.left = L(r.x, C.x, t) + 'px'; p.style.top = L(r.y, C.y, t) + 'px';
-        p.style.width = Math.max(1, L(r.w, C.w, t)) + 'px'; p.style.height = Math.max(1, L(r.h, C.h, t)) + 'px';
-        p.style.borderRadius = L(c.frameR, 30, q) + 'px';
-        p.style.boxShadow = `0 18px 50px rgba(0,0,0,${(.45 * q).toFixed(3)})`;
-        bg.style.opacity = Math.min(1, q * 1.6);
+      p.style.left = x + 'px'; p.style.top = y + 'px';
+      p.classList.toggle('below', y - m.y < 100);
+      const slot = p.querySelector('.slot'), first = p.querySelector(mini ? '[data-a=copy]' : '.ck');
+      const T = { x: x + p.clientLeft + slot.offsetLeft, y: y + p.clientTop + slot.offsetTop, w: slot.offsetWidth, h: slot.offsetHeight };
+      const radius = Math.min(T.h / 2, parseFloat(getComputedStyle(slot).borderRadius));
+      const gap = first.getBoundingClientRect().left - slot.getBoundingClientRect().right;
+      const gh = $e('div', 'ghost cpg', cap);
+      // Reuse the already decoded selection, including its original pixels at high DPI.
+      // Both transforms interpolate with the box, which keeps the crop centred without stretching.
+      gh.appendChild(sharp);
+      if (window.ED) {
+        gh.dataset.a = 'edit';
+        $e('div', 'edp', gh).innerHTML = ED.penIcon();
+      }
+      const R = st._cap = { p, gh, T, radius, fmt, menu: p.querySelector('.text-menu'), pos };
+      const frame = (q, rad) => ({
+        transform: `translate3d(${q.x - T.x}px,${q.y - T.y}px,0)`,
+        width: q.w + 'px', height: q.h + 'px', borderRadius: rad + 'px'
       });
-      if (st._cap !== R) return;
-      p.style.left = C.x + 'px'; p.style.top = C.y + 'px'; p.style.width = C.w + 'px'; p.style.height = C.h + 'px';
-      await RS.anim(inner, { opacity: [0, 1] }, { duration: .16, ease: [.3, 0, .2, 1] });
-      inner.style.opacity = 1;
+      const crop = q => {
+        const s = Math.max(q.w / r.w, q.h / r.h);
+        return { transform: `translate3d(${(q.w - r.w * s) / 2 - r.x * s}px,${(q.h - r.h * s) / 2 - r.y * s}px,0) scale(${s})` };
+      };
+      Object.assign(gh.style, { left: T.x + 'px', top: T.y + 'px' }, frame(T, radius));
+      Object.assign(sharp.style, crop(T));
+      const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 390;
+      const timing = { duration, easing: 'cubic-bezier(.27,.12,.17,1)' };
+      const delay = duration * revealAt(r.x + r.w - T.x - T.w, gap);
+      const reveal = p.animate([{ opacity: 0 }, { opacity: 1 }], {
+        duration: duration * .25, delay, fill: 'backwards', easing: 'cubic-bezier(.2,.6,.35,1)'
+      });
+      const box = gh.animate([frame(r, c.frameR), frame(T, radius)], timing);
+      const image = sharp.animate([crop(r), crop(T)], timing);
+      await Promise.allSettled([box.finished, image.finished, reveal.finished]);
+      if (st._cap === R) {
+        p.classList.add('ready');
+        if (window.ED) gh.classList.add('edok');
+      }
     };
     st.capBusy = id => {
       const R = st._cap; if (!R) return;
-      R.inner.querySelector('.ck').classList.add('busy');
-      R.inner.querySelectorAll('.cb').forEach(b => b.classList.toggle('act', b.dataset.a === id));
+      R.p.querySelector('.result').textContent = id === 'ocr' || id === 'ai' ? 'Распознаю текст…' : '';
+      R.p.querySelector(`[data-a="${id}"]`)?.classList.add('act');
     };
     st.capDone = (id, ok, text) => {
       const R = st._cap; if (!R) return;
-      const ck = R.inner.querySelector('.ck'), b = R.inner.querySelector('.ct b');
-      ck.classList.remove('busy'); ck.classList.toggle('bad', !ok);
-      R.inner.querySelectorAll('.cb').forEach(x => { x.classList.remove('act'); if (ok && x.dataset.a === id) x.classList.add('dn'); });
-      b.textContent = text || (ok ? (CAPS[id] || [])[2] || 'Готово' : 'Не получилось');
-      RS.anim(b, { opacity: [0, 1] }, { duration: .18, ease: [.3, 0, .2, 1] });
-      RS.anim(ck, { scale: [.85, 1] }, RS.spring(260, 0));
+      R.p.querySelector('.act')?.classList.remove('act');
+      const note = R.p.querySelector('.result');
+      clearTimeout(R.timer);
+      note.classList.toggle('bad', !ok);
+      note.textContent = text || (ok ? capActions[id]?.[2] || 'Готово' : 'Не получилось');
+      R.timer = setTimeout(() => { note.textContent = ''; }, ok ? 1150 : 3000);
     };
     st.capClose = async () => {
       const R = st._cap; if (!R) return;
       st._cap = null;
-      const dy = R.pos === 'top' ? -14 : 14;
-      R.gh.style.transformOrigin = `${R.C.x + R.C.w / 2 - R.T.x}px ${R.C.y + R.C.h / 2 - R.T.y}px`;
-      await Promise.all([R.p, R.gh].map(x => RS.anim(x, { opacity: [1, 0], y: [0, dy], scale: [1, .96] }, RS.spring(240, 0))));
-      cap.classList.remove('on'); cap.innerHTML = '';
+      clearTimeout(R.timer);
+      if (R.p.classList.contains('ready') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const dy = R.pos === 'top' ? -9 : 9;
+        await Promise.allSettled([R.p, R.gh].map(e => e.animate([
+          { opacity: 1, transform: 'translateY(0)' }, { opacity: 0, transform: `translateY(${dy}px)` }
+        ], { duration: 190, easing: 'cubic-bezier(.22,.82,.22,1)', fill: 'forwards' }).finished));
+      }
+      if (cap.contains(R.p)) clearCap();
     };
+    function clearCap() {
+      if (st._cap) clearTimeout(st._cap.timer);
+      st._cap = null;
+      for (const a of cap.getAnimations({ subtree: true })) a.cancel();
+      if (sharp.parentNode !== hole) {
+        sharp.style.display = '';
+        hole.appendChild(sharp);
+      }
+      cap.classList.remove('on'); cap.replaceChildren();
+    }
     st.shadeOff = () => { shade.style.opacity = 0; };
 
     st.hint = html => { if (html) hint.innerHTML = html; hint.classList.toggle('on', !!html); };
@@ -438,7 +493,7 @@
       fr.style.visibility = 'hidden'; fr.classList.remove('adj', 'hov');
       lab.classList.remove('on'); mag.classList.remove('on'); st.bar(false); st.hint('');
       st._rad = null; rad.classList.remove('on'); rad.innerHTML = '';
-      st._cap = null; cap.classList.remove('on'); cap.innerHTML = ''; el.classList.remove('soft');
+      clearCap(); el.classList.remove('soft');
       el.style.opacity = ''; tint.style.opacity = ''; shade.style.clipPath = '';
       shade.style.opacity = ''; shade.style.transform = ''; flash.style.opacity = 0;
       for (const a of el.getAnimations ? el.getAnimations({ subtree: true }) : []) { try { a.cancel(); } catch (e) {} }
@@ -503,6 +558,8 @@
     const W = host.clientWidth || 600, H = host.clientHeight || 280;
     const dk = desktop(W, H);
     const st = make(host);
+    // The real overlay has a desktop underneath it when the selection tint goes away.
+    st.el.style.background = `url("${dk.url}") center/100% 100% no-repeat`;
     st.ai = true;
     const cur = $e('div', 'dcur', host);
     cur.innerHTML = '<svg viewBox="0 0 20 20"><path d="M10 1v6M10 13v6M1 10h6M13 10h6" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/><path d="M10 1v6M10 13v6M1 10h6M13 10h6" stroke="rgba(0,0,0,.5)" stroke-width="3.2" stroke-linecap="round" style="mix-blend-mode:multiply" opacity=".4"/></svg>';
@@ -510,39 +567,54 @@
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     const ease = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
     const mv = (x, y) => { cur.style.transform = `translate(${x - 10}px,${y - 10}px)`; };
-    async function tween(ms, fn) { const t0 = performance.now(); for (;;) { const t = Math.min(1, (performance.now() - t0) / ms); fn(ease(t)); if (t >= 1) return; await new Promise(r => requestAnimationFrame(r)); } }
-    async function loop(id) {
+    async function tween(ms, fn) {
+      const t0 = performance.now(), id = run;
+      while (alive && id === run) {
+        const t = Math.min(1, (performance.now() - t0) / ms);
+        fn(ease(t)); if (t >= 1) return;
+        await new Promise(r => requestAnimationFrame(r));
+      }
+    }
+    async function loop(id, quick = false) {
       await st.frame(dk.url, W, H, dk.d);
       st.cfg(get());
       const ok = () => alive && id === run;
       while (ok()) {
         const c = get();
-        st.reset(); st.cfg(c); st.intro(W * .3, H * .3);
+        st.reset(); st.cfg(c);
+        cur.style.opacity = '';
         const A = { x: W * .12, y: H * .22 }, B = { x: W * .48, y: H * .64 };
-        let p = { x: W * .78, y: H * .12 };
-        // hover over the chat window: it lights up whole
-        await tween(700, t => { const x = p.x + (W * .74 - p.x) * t, y = p.y + (H * .46 - p.y) * t; mv(x, y); st.cursor(x, y, true); if (c.snapWin && t > .3) st.hover(dk.wins[0]); });
-        if (!ok()) return; await sleep(450);
-        st.hover(null);
-        await tween(600, t => { const x = W * .74 + (A.x - W * .74) * t, y = H * .46 + (A.y - H * .46) * t; mv(x, y); st.cursor(x, y, true); });
-        if (!ok()) return;
-        await tween(900, t => { const x = A.x + (B.x - A.x) * t, y = A.y + (B.y - A.y) * t; mv(x, y); st.cursor(x, y, true); st.select({ x: A.x, y: A.y, w: x - A.x, h: y - A.y }, false); });
-        if (!ok()) return;
+        if (!quick) {
+          st.intro(W * .3, H * .3);
+          const p = { x: W * .78, y: H * .12 };
+          // hover over the chat window: it lights up whole
+          await tween(700, t => { const x = p.x + (W * .74 - p.x) * t, y = p.y + (H * .46 - p.y) * t; mv(x, y); st.cursor(x, y, true); if (c.snapWin && t > .3) st.hover(dk.wins[0]); });
+          if (!ok()) return; await sleep(450);
+          if (!ok()) return;
+          st.hover(null);
+          await tween(600, t => { const x = W * .74 + (A.x - W * .74) * t, y = H * .46 + (A.y - H * .46) * t; mv(x, y); st.cursor(x, y, true); });
+          if (!ok()) return;
+          await tween(900, t => { const x = A.x + (B.x - A.x) * t, y = A.y + (B.y - A.y) * t; mv(x, y); st.cursor(x, y, true); st.select({ x: A.x, y: A.y, w: x - A.x, h: y - A.y }, false); });
+          if (!ok()) return;
+        }
+        quick = false;
         st.cursor(B.x, B.y, false);
         st.select({ x: A.x, y: A.y, w: B.x - A.x, h: B.y - A.y }, true);
         if (c.toolbar === 'capsule') {
           cur.style.opacity = 0;
           const a = c.capAct || 'copy', nx = a === 'save' ? 'copy' : 'save';
-          await st.capOpen(c.capPos || 'place', null, a);
+          await st.capOpen(c.capPos || 'place', null);
           if (!ok()) return;
           await sleep(900);
           if (!ok()) return;
-          st.capBusy(nx); await sleep(300); st.capDone(nx, true);
+          st.capBusy(nx); await sleep(300); if (!ok()) return; st.capDone(nx, true);
           await sleep(o.outro ? 1500 : 2000);
           if (!ok()) return;
           await st.capClose();
+          if (!ok()) return;
           if (o.onDone) o.onDone();
           await sleep(700);
+          if (!ok()) return;
           cur.style.opacity = '';
           continue;
         }
@@ -577,7 +649,7 @@
     return {
       st,
       update() { st.cfg(get()); },
-      restart() { loop(++run); },
+      restart(quick) { loop(++run, quick); },
       stop() { alive = false; host.innerHTML = ''; }
     };
   }

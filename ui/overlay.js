@@ -115,7 +115,7 @@
     let q = null;
     if (on) {
       const R = st._cap; let b = null;
-      for (const e of R ? [R.p, R.gh] : []) {
+      for (const e of R ? [R.p, R.menu] : []) {
         if (!e) continue;
         const x = e.getBoundingClientRect();
         if (!x.width || !x.height) continue;
@@ -133,14 +133,14 @@
     // the clicks and the keyboard go back to the apps right away, not after the capsule animation
     capPass(true);
     RS.invoke('ovl_focus', { on: false }).catch(() => {});
-    const c = C(), a = c.capAct || 'copy';
+    const d = D, c = C(), a = c.capAct || 'copy';
     const job = a !== 'none' ? RS.invoke('shot_do', { r: rpx(), action: a, card: false }).then(() => '', e => String(e || 'Не получилось')) : Promise.resolve('');
-    await st.capOpen(c.capPos || 'place', monsCss(), a);
-    if (state === 'capsule') capPass(true);
-    const R = st._cap;
-    if (R && R.gh && window.ED) edHook(R);
-    if (R && state === 'capsule') RS.log('capsule up for ' + (+C().capSec || 0) + ' s');
+    await st.capOpen(c.capPos || 'place', monsCss());
+    if (state !== 'capsule' || D !== d) return;
+    capPass(true);
+    RS.log('capsule up for ' + (+C().capSec || 0) + ' s');
     const err = await job;
+    if (state !== 'capsule' || D !== d) return;
     if (err) { RS.log('shot_do ' + err); st.capDone(a, false, err.slice(0, 40)); }
     busy = false;
     armCap();
@@ -148,17 +148,19 @@
   function armCap() {
     clearTimeout(capT);
     const s = +C().capSec || 0;
-    if (s > 0 && !capHov && state === 'capsule') capT = setTimeout(() => capEnd('timer'), s * 1000);
+    if (s > 0 && !busy && !capHov && state === 'capsule') capT = setTimeout(() => capEnd('timer'), s * 1000);
   }
   async function capDo(a) {
     if (busy || state !== 'capsule' || !r) return;
     busy = true; clearTimeout(capT);
+    const d = D;
     st.capBusy(a);
     let ok = true, txt = '';
     // after the editor the capsule buttons work with the edited picture
     const ed = window.ED && ED.edited() && (a === 'copy' || a === 'save');
     try { if (ed) await ED.put(a); else await RS.invoke('shot_do', { r: rpx(), action: a, card: false }); }
     catch (e) { ok = false; txt = String(e || '').slice(0, 40); RS.log('shot_do ' + e); }
+    if (state !== 'capsule' || D !== d) return;
     st.capDone(a, ok, ok ? '' : txt || 'Не получилось');
     busy = false;
     armCap();
@@ -167,20 +169,13 @@
     if (state !== 'capsule') return;
     RS.log('capsule closed: ' + (why || '?'));
     state = 'closing'; clearTimeout(capT);
-    try { await Promise.race([st.capClose(), wait(900)]); } finally { close(); }
+    const d = D;
+    try { await Promise.race([st.capClose(), wait(900)]); } finally { if (D === d && state === 'closing') close(); }
   }
-  st.onCap = a => a === 'close' ? capEnd('cross') : capDo(a);
+  st.onCap = a => a === 'close' ? capEnd('cross') : a === 'edit' ? openEd() : capDo(a);
+  st.onCapMenu = () => { if (state === 'capsule') capPass(true); };
   st.onCapHover = on => { capHov = on; if (on) clearTimeout(capT); else armCap(); };
   // ---------------- the editor: a click on the capsule thumbnail
-  function edHook(R) {
-    const g = R.gh; if (g._ed) return; g._ed = 1;
-    g.classList.add('edok');
-    const b = document.createElement('div'); b.className = 'edp'; b.innerHTML = ED.penIcon(); g.appendChild(b);
-    g.addEventListener('pointerdown', e => e.stopPropagation());
-    g.addEventListener('pointerenter', () => st.onCapHover(true));
-    g.addEventListener('pointerleave', () => st.onCapHover(false));
-    g.addEventListener('click', e => { e.stopPropagation(); openEd(); });
-  }
   async function openEd() {
     const R = st._cap;
     if (state !== 'capsule' || busy || !r || !R || !window.ED) return;
@@ -189,16 +184,16 @@
     await capPass(false);
     await RS.invoke('ovl_focus', { on: true }).catch(() => {});
     let res = null;
-    try { res = await ED.open({ url: st.url, r, px: rpx(), T: R.T, mons: monsCss(), cfg: C(), dpr, thumb: R.gh }); }
+    try { res = await ED.open({ url: st.url, r, px: rpx(), T: R.T, mons: monsCss(), cfg: C(), dpr, thumb: R.gh, thumbRadius: R.radius }); }
     catch (e) { RS.log('editor ' + e); }
-    if (state !== 'editor') return;
+    if (state !== 'editor' || st._cap !== R) return;
     state = 'capsule';
     capPass(true);
     RS.invoke('ovl_focus', { on: false }).catch(() => {});
     capHov = !!((R.p && R.p.matches(':hover')) || R.gh.matches(':hover'));
     if (res && res.changed && st._cap === R) {
       st.capDone(res.copied ? 'copy' : 'save', true, res.copied ? 'Правки скопированы' : 'Правки сохранены');
-      const sm = R.inner && R.inner.querySelector('.ct small'); if (sm) sm.textContent = `${res.w} × ${res.h}`;
+      R.p.querySelector('.ct small').textContent = `${res.w} × ${res.h} · ${R.fmt}`;
     }
     armCap();
   }
@@ -375,6 +370,7 @@
     if (window.ED) ED.abort();
     state = 'off'; busy = false; clearTimeout(radT); clearTimeout(capT);
     RS.invoke('ovl_hide').catch(() => {});
-    setTimeout(() => { st.reset(); root.classList.remove('ready'); }, 30);
+    const d = D;
+    setTimeout(() => { if (D === d && state === 'off') { st.reset(); root.classList.remove('ready'); } }, 30);
   }
 })();

@@ -1,0 +1,140 @@
+exe: D:\a\retocker-snap\retocker-snap\src-tauri\target\release\retocker-snap.exe (12774400 bytes)
+settings visible: True
+cpu settings open: 0.5% ram 467 MB
+overlay visible: True
+card visible: True
+clipboard has an image: True
+radial: card visible False (should be False)
+overlay after Esc: False
+capsule burst: 14 frames in 579 ms
+capsule with the mouse away: overlay visible True
+cpu capsule up: 1% ram 575 MB
+capsule: card visible False (should be False)
+capsule: clipboard has an image: True
+capsule: overlay after Esc: False
+editor open burst: 14 frames in 767 ms
+editor close burst: 12 frames in 590 ms
+editor: clipboard image 538x236
+editor: overlay visible True
+editor: overlay after Esc: False
+burst 1 opened in 78 ms, selected after 0 ms, closed in 0 ms
+burst 2 opened in 54 ms, selected after 60 ms, closed in 0 ms
+burst 3 opened in 41 ms, selected after 120 ms, closed in 1 ms
+burst 4 opened in 51 ms, selected after 0 ms, closed in 0 ms
+burst 5 opened in 51 ms, selected after 350 ms, closed in 0 ms
+burst 6 opened in 51 ms, selected after 520 ms, closed in 0 ms
+quick: previous area 720x426 copied without overlay
+capsule full: overlay visible True
+win+shift+s: overlay visible False
+after all flows: overlay visible False (should be False)
+cpu idle in tray: 0.1% ram 549 MB
+---- app log
+1797724850 start v0.4.29 autostart=false updated=
+1797724850 system PrintScreen snipping off: true
+1797724859 hotkeys: area, full, window, text, area
+1797724859 keyboard hook on (thread 5148)
+1797724890 js: ovl frame 1 path=shared reuse=0 size=1024x768 grab_ms=15 native_ms=15 read_ms=4 pack_ms=1 draw_ms=3 decode_ms=0 total_ms=7
+1797724890 ovl frame 1 capture_to_show_ms=56 dib_reuse=0 retried=0 alloc_us=589 blit_us=14391 show_us=13605 present_us=13604 focus_us=0 focus_fallback=0 focused=1
+1797724890 js: anim frame=1 phase=fade status=reduced target_ms=0 elapsed_ms=0.1 raf=0 first_ms=0.1 p95_ms=0.1 max_ms=0.1 over25=0 over50=0
+1797724890 js: ovl frame 1 paint_wait_ms=22 ready_ack_ms=35 via=settled
+1797724895 copy 700x420 in 11 ms
+1797724900 js: ovl frame 2 path=shared reuse=1 size=1024x768 grab_ms=20 native_ms=20 read_ms=2 pack_ms=0 draw_ms=3 decode_ms=0 total_ms=5
+1797724900 ovl frame 2 capture_to_show_ms=39 dib_reuse=1 retried=0 alloc_us=0 blit_us=20580 show_us=9088 present_us=9087 focus_us=0 focus_fallback=0 focused=1
+1797724900 js: anim frame=2 phase=fade status=reduced target_ms=0 elapsed_ms=0 raf=0 first_ms=0 p95_ms=0 max_ms=0 over25=0 over50=0
+1797724900 js: ovl frame 2 paint_wait_ms=11 ready_ack_ms=15 via=raf
+1797724906 js: ovl frame 3 path=shared reuse=1 size=1024x768 grab_ms=20 native_ms=20 read_ms=2 pack_ms=0 draw_ms=3 decode_ms=0 total_ms=5
+1797724906 ovl frame 3 capture_to_show_ms=39 dib_reuse=1 retried=0 alloc_us=0 blit_us=20090 show_us=10328 present_us=10327 focus_us=0 focus_fallback=0 focused=1
+1797724906 js: anim frame=3 phase=fade status=reduced target_ms=0 elapsed_ms=0 raf=0 first_ms=0 p95_ms=0 max_ms=0 over25=0 over50=0
+1797724906 js: ovl frame 3 paint_wait_ms=8 ready_ack_ms=20 via=raf
+1797724909 js: anim frame=3 phase=mini-in status=reduced target_ms=0 elapsed_ms=0.6 raf=0 first_ms=0.6 p95_ms=0.6 max_ms=0.6 over25=0 over50=0
+1797724909 js: capsule up for 3 s
+1797724909 copy 640x380 in 17 ms
+1797724912 js: capsule closed: timer
+1797724914 js: ovl frame 4 path=shared reuse=1 size=1024x768 grab_ms=21 native_ms=21 read_ms=2 pack_ms=0 draw_ms=3 decode_ms=0 total_ms=5
+1797724914 ovl frame 4 capture_to_show_ms=41 dib_reuse=1 retried=0 alloc_us=0 blit_us=21171 show_us=10657 present_us=10656 focus_us=0 focus_fallback=0 focused=1
+1797724914 js: anim frame=4 phase=fade status=reduced target_ms=0 elapsed_ms=0 raf=0 first_ms=0 p95_ms=0 max_ms=0 over25=0 over50=0
+1797724914 js: ovl frame 4 paint_wait_ms=5 ready_ack_ms=17 via=raf
+1797724916 js: anim frame=4 phase=mini-in status=reduced target_ms=0 elapsed_ms=0.6 raf=0 first_ms=0.6 p95_ms=0.6 max_ms=0.6 over25=0 over50=0
+1797724916 js: capsule up for 3 s
+1797724916 copy 640x380 in 10 ms
+1797724917 js: test_ed open
+1797724917 js: editor open 640x380, view 154,169,717,426
+1797724919 js: test_ed draw
+1797724921 js: test_ed draw: 6 steps
+1797724922 js: test_ed sel
+1797724923 js: test_ed sel: picked true, sel true, moved -32, grown 38, color #a77bff, 9 steps
+1797724924 js: test_ed pick
+1797724925 js: test_ed pick: #191919 color #191919 loupe true
+1797724925 js: test_ed crop
+1797724927 js: test_ed crop: view 538x236
+1797724928 js: test_ed undo
+1797724928 js: test_ed undo: 9 steps
+1797724929 js: test_ed redo
+1797724930 js: test_ed redo: 10 steps
+1797724931 js: test_ed close
+1797724931 editor copy 538x236
+1797724931 js: editor closed: test (edited, 10 steps)
+1797724932 js: capsule closed: key Escape
+1797724933 js: ovl frame 5 path=shared reuse=0 size=1024x768 grab_ms=27 native_ms=27 read_ms=4 pack_ms=1 draw_ms=2 decode_ms=0 total_ms=6
+1797724934 ovl frame 5 capture_to_show_ms=50 dib_reuse=1 retried=0 alloc_us=0 blit_us=27735 show_us=12466 present_us=12465 focus_us=1 focus_fallback=0 focused=1
+1797724934 js: anim frame=5 phase=wave status=reduced target_ms=0 elapsed_ms=0 raf=0 first_ms=0 p95_ms=0 max_ms=0 over25=0 over50=0
+1797724934 js: ovl frame 5 paint_wait_ms=25 ready_ack_ms=20 via=settled
+1797724934 js: anim frame=5 phase=mini-in status=reduced target_ms=0 elapsed_ms=0.5 raf=0 first_ms=0.5 p95_ms=0.5 max_ms=0.5 over25=0 over50=0
+1797724934 js: capsule up for 3 s
+1797724934 copy 720x426 in 15 ms
+1797724934 js: capsule closed: key Escape
+1797724934 js: ovl frame 6 path=shared reuse=1 size=1024x768 grab_ms=10 native_ms=10 read_ms=2 pack_ms=0 draw_ms=2 decode_ms=0 total_ms=4
+1797724934 ovl frame 6 capture_to_show_ms=31 dib_reuse=1 retried=0 alloc_us=0 blit_us=10500 show_us=13371 present_us=13370 focus_us=1 focus_fallback=0 focused=1
+1797724934 js: anim frame=6 phase=wave status=reduced target_ms=0 elapsed_ms=0 raf=0 first_ms=0 p95_ms=0 max_ms=0 over25=0 over50=0
+1797724934 js: ovl frame 6 paint_wait_ms=1 ready_ack_ms=17 via=raf
+1797724935 js: anim frame=6 phase=mini-in status=reduced target_ms=0 elapsed_ms=0.5 raf=0 first_ms=0.5 p95_ms=0.5 max_ms=0.5 over25=0 over50=0
+1797724935 js: capsule up for 3 s
+1797724935 copy 720x426 in 14 ms
+1797724935 js: capsule closed: key Escape
+1797724935 js: ovl frame 7 path=shared reuse=1 size=1024x768 grab_ms=11 native_ms=12 read_ms=2 pack_ms=0 draw_ms=2 decode_ms=0 total_ms=4
+1797724935 ovl frame 7 capture_to_show_ms=33 dib_reuse=1 retried=0 alloc_us=0 blit_us=11898 show_us=14026 present_us=14026 focus_us=0 focus_fallback=0 focused=1
+1797724935 js: anim frame=7 phase=wave status=reduced target_ms=0 elapsed_ms=0 raf=0 first_ms=0 p95_ms=0 max_ms=0 over25=0 over50=0
+1797724935 js: ovl frame 7 paint_wait_ms=1 ready_ack_ms=18 via=raf
+1797724936 js: anim frame=7 phase=mini-in status=reduced target_ms=0 elapsed_ms=0.4 raf=0 first_ms=0.4 p95_ms=0.4 max_ms=0.4 over25=0 over50=0
+1797724936 js: capsule up for 3 s
+1797724936 copy 720x426 in 13 ms
+1797724936 js: capsule closed: key Escape
+1797724936 js: ovl frame 8 path=shared reuse=1 size=1024x768 grab_ms=16 native_ms=16 read_ms=2 pack_ms=0 draw_ms=2 decode_ms=0 total_ms=4
+1797724936 ovl frame 8 capture_to_show_ms=36 dib_reuse=1 retried=0 alloc_us=0 blit_us=16027 show_us=13259 present_us=13258 focus_us=0 focus_fallback=0 focused=1
+1797724936 js: anim frame=8 phase=wave status=reduced target_ms=0 elapsed_ms=0 raf=0 first_ms=0 p95_ms=0 max_ms=0 over25=0 over50=0
+1797724936 js: ovl frame 8 paint_wait_ms=1 ready_ack_ms=18 via=raf
+1797724936 js: anim frame=8 phase=mini-in status=reduced target_ms=0 elapsed_ms=0.5 raf=0 first_ms=0.5 p95_ms=0.5 max_ms=0.5 over25=0 over50=0
+1797724936 js: capsule up for 3 s
+1797724936 copy 720x426 in 20 ms
+1797724937 js: capsule closed: key Escape
+1797724937 js: ovl frame 9 path=shared reuse=1 size=1024x768 grab_ms=15 native_ms=15 read_ms=2 pack_ms=0 draw_ms=3 decode_ms=0 total_ms=5
+1797724937 ovl frame 9 capture_to_show_ms=35 dib_reuse=1 retried=0 alloc_us=0 blit_us=15395 show_us=12051 present_us=12050 focus_us=0 focus_fallback=0 focused=1
+1797724937 js: anim frame=9 phase=wave status=reduced target_ms=0 elapsed_ms=0 raf=0 first_ms=0 p95_ms=0 max_ms=0 over25=0 over50=0
+1797724937 js: ovl frame 9 paint_wait_ms=2 ready_ack_ms=16 via=raf
+1797724938 js: anim frame=9 phase=mini-in status=reduced target_ms=0 elapsed_ms=0.5 raf=0 first_ms=0.5 p95_ms=0.5 max_ms=0.5 over25=0 over50=0
+1797724938 js: capsule up for 3 s
+1797724938 copy 720x426 in 18 ms
+1797724938 js: capsule closed: key Escape
+1797724939 js: ovl frame 10 path=shared reuse=1 size=1024x768 grab_ms=20 native_ms=20 read_ms=2 pack_ms=0 draw_ms=3 decode_ms=0 total_ms=5
+1797724939 ovl frame 10 capture_to_show_ms=41 dib_reuse=1 retried=0 alloc_us=0 blit_us=20609 show_us=11747 present_us=11746 focus_us=0 focus_fallback=0 focused=1
+1797724939 js: anim frame=10 phase=wave status=reduced target_ms=0 elapsed_ms=0 raf=0 first_ms=0 p95_ms=0 max_ms=0 over25=0 over50=0
+1797724939 js: ovl frame 10 paint_wait_ms=2 ready_ack_ms=16 via=raf
+1797724939 js: anim frame=10 phase=mini-in status=reduced target_ms=0 elapsed_ms=0.4 raf=0 first_ms=0.4 p95_ms=0.4 max_ms=0.4 over25=0 over50=0
+1797724939 js: capsule up for 3 s
+1797724939 copy 720x426 in 13 ms
+1797724940 js: capsule closed: key Escape
+1797724940 quick frame 11 size=720x426 alloc_us=274 blit_us=15111
+1797724940 copy 720x426 in 10 ms
+1797724941 js: ovl frame 12 path=shared reuse=1 size=1024x768 grab_ms=38 native_ms=38 read_ms=2 pack_ms=0 draw_ms=2 decode_ms=0 total_ms=4
+1797724941 ovl frame 12 capture_to_show_ms=58 dib_reuse=1 retried=0 alloc_us=0 blit_us=38515 show_us=13085 present_us=13084 focus_us=0 focus_fallback=0 focused=1
+1797724941 js: anim frame=12 phase=focus-in status=reduced target_ms=0 elapsed_ms=0.5 raf=0 first_ms=0.5 p95_ms=0.5 max_ms=0.5 over25=0 over50=0
+1797724941 js: capsule up for 3 s
+1797724941 copy 1024x768 in 38 ms
+1797724943 js: capsule closed: key Escape
+1797724945 quick frame 13 size=1024x768 alloc_us=590 blit_us=21279
+1797724945 copy 1024x768 in 23 ms
+1797724949 keyboard hook missed a key: setting it up again
+1797724949 keyboard hook on (thread 5148)
+1797724951 key Esc held 00
+installer visible: True
+ok

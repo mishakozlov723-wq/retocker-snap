@@ -103,6 +103,7 @@ Start-Process $exe -ArgumentList '--test-cfg', 'toolbar=auto' | Out-Null
 Start-Sleep -Milliseconds 500
 
 # the capsule: the selection flows into a pill; the screen must be dimmed right away
+Start-Process $exe -ArgumentList '--test-cfg', 'frameW=0.5' -Wait
 Start-Process $exe -ArgumentList '--test-cfg', 'toolbar=capsule' | Out-Null
 Start-Sleep -Milliseconds 800
 Shot "39a-undimmed"

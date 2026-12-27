@@ -492,6 +492,15 @@ struct Selection {
   lens: Option<Lens>,
   cross: Option<(IDCompositionVisual, IDCompositionVisual)>,
 }
+// DirectComposition rounds half-pixel clip boundaries in the same direction.
+// Snap the padding once so opposite edges have the same physical thickness.
+fn stroke_width(logical: f64, dpi: f32) -> f32 {
+  if logical <= 0. {
+    return 0.;
+  }
+  (logical.min(15.) as f32 * dpi).round().max(1.)
+}
+
 impl Selection {
   unsafe fn new(s: &Scene, f: &Frame, x: i32, y: i32) -> Result<Self> {
     let (w, h) = (f.w, f.h);
@@ -519,7 +528,7 @@ impl Selection {
     s.foreground(&holder)?;
     let hover = s.opacity(&holder, 0.)?;
     let width = if cfg::str_("frame", "solid") == "solid" {
-      cfg::num("frameW", 1.5).clamp(0., 15.) as f32 * s.dpi
+      stroke_width(cfg::num("frameW", 1.5), s.dpi)
     } else {
       0.
     };
@@ -824,6 +833,19 @@ fn cap_bounds() -> R {
 #[cfg(test)]
 mod tests {
   use super::*;
+  #[test]
+  fn thin_outline_survives_pixel_rounding_on_all_sides() {
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+      assert_eq!(stroke_width(0., scale), 0.);
+      assert_eq!(stroke_width(0.5, scale), 1.);
+      for half_steps in 1..=10 {
+        let width = stroke_width(half_steps as f64 / 2., scale);
+        assert!(width >= 1. && width.fract() == 0.);
+      }
+    }
+    assert_eq!(stroke_width(1.5, 2.), 3.);
+  }
+
   #[test]
   fn drag_all_directions_and_clip() {
     let a = area((44, 66), (2, 3));

@@ -24,6 +24,15 @@
   setInterval(() => { if (state !== 'off') RS.invoke('ovl_alive').catch(() => {}); }, 1000);
   // Esc while the capsule is up and the keyboard is back in the app (caught by the keyboard hook)
   RS.listen('cap_esc', () => { if (state === 'capsule') capEnd('key Escape'); });
+  RS.listen('next_shot', ({ payload: { n, kind } }) => {
+    if (!D || D.n !== n) return;
+    if (state === 'capsule' || (state === 'closing' && st._cap)) {
+      close(kind);
+    } else if (state === 'handoff' || (state === 'off' && (D.region || D.mode === 'full'))) {
+      // The area is final, but its copy/save command hasn't been issued yet.
+      D.nextShot ??= kind;
+    }
+  });
   RS.listen('test_sel', e => {
     const [x, y, w, h, act] = String(e.payload || '').split(',');
     r = { x: +x / dpr, y: +y / dpr, w: +w / dpr, h: +h / dpr };
@@ -235,7 +244,8 @@
     capPass(true);
     RS.invoke('ovl_focus', { on: false }).catch(() => {});
     const d = D, c = C(), a = c.capAct || 'copy';
-    const job = a !== 'none' ? RS.invoke('shot_do', { r: rpx(), action: a, card: false }).then(() => '', e => String(e || 'Не получилось')) : Promise.resolve('');
+    const job = d.capJob = a !== 'none' ? RS.invoke('shot_do', { r: rpx(), action: a, card: false }).then(() => '', e => String(e || 'Не получилось')) : Promise.resolve('');
+    if (d.nextShot) return close(d.nextShot);
     await st.capOpen(c.capPos || 'place', monsCss(), r);
     if (state !== 'capsule' || D !== d) return;
     capPass(true);
@@ -259,7 +269,10 @@
     let ok = true, txt = '';
     // after the editor the capsule buttons work with the edited picture
     const ed = window.ED && ED.edited() && (a === 'copy' || a === 'save');
-    try { if (ed) await ED.put(a); else await RS.invoke('shot_do', { r: rpx(), action: a, card: false }); }
+    try {
+      d.capJob = ed ? ED.put(a) : RS.invoke('shot_do', { r: rpx(), action: a, card: false });
+      await d.capJob;
+    }
     catch (e) { ok = false; txt = String(e || '').slice(0, 40); RS.log('shot_do ' + e); }
     if (state !== 'capsule' || D !== d) return;
     st.capDone(a, ok, ok ? '' : txt || 'Не получилось');
@@ -472,12 +485,24 @@
     if (D === d) close();
   }
 
-  function close() {
+  async function close(next = null) {
+    const d = D;
+    if (!d) return;
     if (window.ED) ED.abort();
     state = 'off'; busy = false; clearTimeout(radT); clearTimeout(capT);
     D = null;
     root.classList.remove('ready');
-    RS.invoke('ovl_hide').catch(() => {});
     clearFrame();
+    // Cancel animations immediately, but don't recycle the bitmap underneath
+    // the previous copy/save. No exit transition or auto-hide delay on repeat.
+    if (next && d.capJob) {
+      // An explicit save or text action can be slower than the watchdog.
+      // Let clicks through while the action finishes and keep the page alive.
+      capPass(true);
+      const alive = setInterval(() => RS.invoke('ovl_alive').catch(() => {}), 1000);
+      try { await d.capJob; } catch (e) { RS.log('capsule action ' + e); }
+      finally { clearInterval(alive); }
+    }
+    await RS.invoke('ovl_hide', { n: d.n, next }).catch(e => RS.log('ovl_hide ' + e));
   }
 })();

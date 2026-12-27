@@ -35,7 +35,7 @@ const ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtecti
 static OVL: AtomicIsize = AtomicIsize::new(0);
 static CARD: AtomicIsize = AtomicIsize::new(0);
 static MAIN: AtomicIsize = AtomicIsize::new(0);
-/// the overlay is up (or coming up): a second hotkey press is ignored
+/// One owner from capture through dismissal, including a capsule-to-capture handoff.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// the overlay is on screen empty, only to warm up (see `ovl_warm`)
 static WARM: AtomicBool = AtomicBool::new(false);
@@ -84,16 +84,32 @@ fn delay() {
   }
 }
 
-/// the overlay: frozen screen, the user picks an area
-fn start_overlay(app: &AppHandle, mode: &str) {
-  start_overlay_x(app, mode, json!({}));
+fn request_capture(app: &AppHandle, kind: &str) {
+  if ACTIVE.swap(true, Ordering::SeqCst) {
+    // Only the overlay knows whether a capsule is up or its editor owns the input.
+    let n = SEQ.load(Ordering::SeqCst);
+    let _ = app.emit_to("ovl", "next_shot", json!({ "n": n, "kind": kind }));
+    return;
+  }
+  // Keep the dispatcher free while the native selection runs its message
+  // loop. A press during a drag must not be replayed after mouse-up.
+  let (app, kind) = (app.clone(), kind.to_owned());
+  std::thread::spawn(move || capture_claimed(&app, &kind));
+}
+
+fn capture_claimed(app: &AppHandle, kind: &str) {
+  let quick_full = kind == "full" && !matches!(cfg::str_("toolbar", "capsule").as_str(), "capsule" | "radial");
+  let last = kind == "last" && LAST.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+  if quick_full || kind == "window" || last {
+    quick(app, kind);
+    ACTIVE.store(false, Ordering::SeqCst);
+  } else {
+    start_overlay_x(app, if kind == "last" { "area" } else { kind }, json!({}));
+  }
 }
 
 /// `extra` goes into the payload as is; mode "edit" opens a history picture in the editor (no delay)
 fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
-  if ACTIVE.swap(true, Ordering::SeqCst) {
-    return;
-  }
   // where the keyboard goes back to once the shot is taken
   win::remember_front();
   hide_card();
@@ -182,7 +198,7 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
       // showing a page that did not draw leaves an invisible window over the screen that eats every click
       logx::log("overlay did not answer: closing it");
       let _ = a.emit_to("ovl", "abort", n);
-      ovl_hide();
+      hide_overlay(false);
     }
   });
   if let Some(stage) = hold { stage.handoff(n); }
@@ -241,10 +257,10 @@ fn ovl_guard(app: AppHandle) {
       }
       if vis {
         let stale = now_ms().saturating_sub(ALIVE.load(Ordering::SeqCst)) > 4000;
-        if (!ACTIVE.load(Ordering::SeqCst) || stale) && !WARM.load(Ordering::SeqCst) {
+        if (!ACTIVE.load(Ordering::SeqCst) || stale) && !WARM.load(Ordering::SeqCst) && visible(ov) {
           logx::log(if stale { "overlay stopped answering: closing it" } else { "overlay open with nothing running: closing it" });
           let _ = app.emit_to("ovl", "abort", 0);
-          ovl_hide();
+          hide_overlay(false);
         }
       }
     }
@@ -276,14 +292,6 @@ fn ovl_warm(app: AppHandle) {
 
 /// full screen / window / last area: no overlay, straight to the action
 fn quick(app: &AppHandle, kind: &str) {
-  // the capsule and the round menu play on the overlay even for the whole screen
-  if kind == "full" && matches!(cfg::str_("toolbar", "capsule").as_str(), "capsule" | "radial") {
-    start_overlay(app, "full");
-    return;
-  }
-  if ACTIVE.load(Ordering::SeqCst) {
-    return;
-  }
   hide_card();
   delay();
   let (cx, cy) = win::cursor();
@@ -299,12 +307,7 @@ fn quick(app: &AppHandle, kind: &str) {
     "last" => *LAST.lock().unwrap_or_else(|e| e.into_inner()),
     _ => cap::monitors().into_iter().find(|m| cx >= m.x && cx < m.x + m.w && cy >= m.y && cy < m.y + m.h).map(|m| cap::R { x: m.x, y: m.y, w: m.w, h: m.h }),
   };
-  let Some(r) = r else {
-    if kind == "last" {
-      start_overlay(app, "area");
-    }
-    return;
-  };
+  let Some(r) = r else { return };
   // Capture only the requested pixels. Own this snapshot independently of
   // FRAME so a second hotkey cannot change it while the worker is encoding.
   let Some(area) = r.intersect(cap::virtual_screen()) else { return };
@@ -567,7 +570,25 @@ fn ovl_focus(on: bool) {
 }
 
 #[tauri::command]
-fn ovl_hide() {
+fn ovl_hide(app: AppHandle, n: u64, next: Option<String>) {
+  if n != SEQ.load(Ordering::SeqCst) || !ACTIVE.load(Ordering::SeqCst) {
+    return;
+  }
+  let next = next.filter(|k| matches!(k.as_str(), "area" | "full" | "window" | "last" | "text"));
+  hide_overlay(next.is_some());
+  if let Some(kind) = next {
+    std::thread::spawn(move || {
+      // Wait for the hide to reach the compositor before reading desktop pixels.
+      // No exit animation or timer on this path.
+      let start = std::time::Instant::now();
+      unsafe { let _ = windows::Win32::Graphics::Dwm::DwmFlush(); }
+      logx::log(&format!("capsule repeat frame={n} kind={kind} flush_us={}", start.elapsed().as_micros()));
+      capture_claimed(&app, &kind);
+    });
+  }
+}
+
+fn hide_overlay(keep_active: bool) {
   PENDING.store(0, Ordering::SeqCst);
   *PASS.lock().unwrap_or_else(|e| e.into_inner()) = None;
   hook::set_cap_esc(false);
@@ -579,7 +600,9 @@ fn ovl_hide() {
   unsafe {
     let _ = ShowWindow(h(&OVL), SW_HIDE);
   }
-  ACTIVE.store(false, Ordering::SeqCst);
+  if !keep_active {
+    ACTIVE.store(false, Ordering::SeqCst);
+  }
 }
 
 #[tauri::command]
@@ -626,10 +649,7 @@ fn snap_now(app: AppHandle, kind: String) {
   std::thread::spawn(move || {
     // let the settings window get out of the way first
     std::thread::sleep(Duration::from_millis(250));
-    match kind.as_str() {
-      "full" | "window" | "last" => quick(&app, &kind),
-      k => start_overlay(&app, k),
-    }
+    request_capture(&app, &kind);
   });
 }
 
@@ -748,7 +768,7 @@ fn hist_edit(app: AppHandle, id: String, r: Option<Rect>) -> Result<(), String> 
   }
   let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
   let hh = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
-  if ACTIVE.load(Ordering::SeqCst) {
+  if ACTIVE.swap(true, Ordering::SeqCst) {
     return Err("Сначала закончи текущий снимок".into());
   }
   let from = r.and_then(|r| {
@@ -1010,8 +1030,7 @@ fn on_second(app: &AppHandle, args: Vec<String>) {
     }
   }
   if args.iter().any(|a| a == "--snap") {
-    let a = app.clone();
-    std::thread::spawn(move || start_overlay(&a, "area"));
+    request_capture(app, "area");
     return;
   }
   show_main(app, None)
@@ -1149,11 +1168,10 @@ fn run_app(ctx: tauri::Context<tauri::Wry>, autostarted: bool) {
       let hh = hnd.clone();
       hook::start(move |e| match e {
         hook::Ev::Hk(id) => match id.as_str() {
-          "full" | "window" | "last" => quick(&hh, &id),
           "cap_esc" => {
             let _ = hh.emit_to("ovl", "cap_esc", 0);
           }
-          k => start_overlay(&hh, k),
+          k => request_capture(&hh, k),
         },
         hook::Ev::Rec { name, down, m } => {
           let _ = hh.emit_to("main", "rec", json!({ "name": name, "down": down, "m": m }));

@@ -169,29 +169,38 @@ Log "editor: overlay visible $(Vis 'Retocker Snap — выделение')"
 Start-Sleep -Milliseconds 900
 Log "editor: overlay after Esc: $(Vis 'Retocker Snap — выделение')"
 
-# Reopen faster than the previous frame's watchdog. Interrupt the wave at
-# different times, including the first paint, then close each finished capsule.
+# Capture six times without Esc, including with auto-hide disabled. Visibility
+# alone is not enough here: it could be the previous capsule still on screen.
 Start-Process $exe -ArgumentList '--test-cfg', 'appear=wave' | Out-Null
 Start-Process $exe -ArgumentList '--test-cfg', 'appearMs=300' | Out-Null
+Start-Process $exe -ArgumentList '--test-cfg', 'capSec=0' -Wait
 Start-Sleep -Milliseconds 500
+$logf = Join-Path $env:LOCALAPPDATA "com.retocker.snap\logs\retocker-snap.log"
+function SelectionCount {
+  @(Select-String -Path $logf -Pattern 'renderer=dcomp|ready_ack_ms=').Count
+}
 $burst = 0
 foreach ($gap in 0, 60, 120, 0, 350, 520) {
+  $previous = SelectionCount
   $timer = [Diagnostics.Stopwatch]::StartNew()
   Start-Process $exe -ArgumentList '--test-shot', 'area' | Out-Null
-  while ((Vis 'Retocker Snap — выделение') -ne $true -and $timer.ElapsedMilliseconds -lt 4000) { Start-Sleep -Milliseconds 15 }
+  while ((SelectionCount) -le $previous -and $timer.ElapsedMilliseconds -lt 4000) { Start-Sleep -Milliseconds 15 }
   $shown = $timer.ElapsedMilliseconds
-  if ((Vis 'Retocker Snap — выделение') -ne $true) { throw 'Burst capture did not open' }
+  if ((SelectionCount) -le $previous -or (Vis 'Retocker Snap — выделение') -ne $true) { throw 'Burst capture did not open' }
   Start-Sleep -Milliseconds $gap
   Start-Process $exe -ArgumentList '--test-sel', '180,116,720,426' | Out-Null
   Start-Sleep -Milliseconds 750
   if ((Vis 'Retocker Snap — выделение') -ne $true) { throw 'Burst capture disappeared' }
   $burst++
   Shot "burst-$burst"
-  Key 0x1B $false; Start-Sleep -Milliseconds 40; Key 0x1B $true
-  $timer.Restart()
-  while ((Vis 'Retocker Snap — выделение') -eq $true -and $timer.ElapsedMilliseconds -lt 2000) { Start-Sleep -Milliseconds 15 }
-  if ((Vis 'Retocker Snap — выделение') -eq $true) { throw 'Burst capture did not close' }
-  Log "burst $burst opened in $shown ms, selected after $gap ms, closed in $($timer.ElapsedMilliseconds) ms"
+  $img = [System.Windows.Forms.Clipboard]::GetImage()
+  if (!$img -or $img.Width -ne 720 -or $img.Height -ne 426) { throw 'Wrong burst clipboard size' }
+  # The capsule is centered over this static region. It must not be baked into the next capture.
+  $sample = foreach ($x in 280..440) { $img.GetPixel($x,213).ToArgb() }
+  $img.Dispose()
+  if ($burst -eq 1) { $baseline = $sample }
+  if (@(0..160 | Where-Object { $sample[$_] -ne $baseline[$_] }).Count -gt 40) { throw 'Capsule visible in repeated capture' }
+  Log "burst $burst opened in $shown ms, selected after $gap ms"
 }
 # The previous area must be captured on its own, without opening the overlay.
 [System.Windows.Forms.Clipboard]::Clear()
@@ -205,6 +214,7 @@ if (!$lastImage -or $lastImage.Width -ne 720 -or $lastImage.Height -ne 426) { th
 $lastImage.Dispose()
 if ((Vis 'Retocker Snap — выделение') -eq $true) { throw 'Unexpected overlay on quick capture' }
 Log 'quick: previous area 720x426 copied without overlay'
+Start-Process $exe -ArgumentList '--test-cfg', 'capSec=3' -Wait
 Start-Process $exe -ArgumentList '--test-cfg', 'capPos=bottom' | Out-Null
 Start-Sleep -Milliseconds 600
 Start-Process $exe -ArgumentList '--test-shot', 'full' | Out-Null
@@ -250,6 +260,7 @@ foreach ($via in 'settled', 'raf') {
   if ($trace -notmatch "paint_wait_ms=\d+ ready_ack_ms=\d+ via=$via") { throw "Missing selection paint for $via" }
 }
 if ($trace -notmatch 'quick frame \d+ size=720x426 ') { throw 'Quick capture did not use an isolated region' }
+if ([regex]::Matches($trace, 'capsule repeat frame=\d+ kind=area ').Count -lt 5 -or $trace -notmatch 'capsule repeat frame=\d+ kind=last ') { throw 'Capsule handoff missing' }
 if ($trace -match 'grab failed:|overlay did not answer:') { throw 'Capture failed or timed out' }
 if ($trace -match 'renderer=dcomp') {
   if ($trace -notmatch 'path=shared reuse=1 size=720x426 region=1') { throw 'Native selection did not send the exact crop' }

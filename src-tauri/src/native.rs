@@ -501,6 +501,22 @@ fn stroke_width(logical: f64, dpi: f32) -> f32 {
   (logical.min(15.) as f32 * dpi).round().max(1.)
 }
 
+// Keep the outside stroke on screen. Only inset the visual clips, never
+// the coordinates used for the size label, clipboard or saved image.
+fn outline_inner(r: R, desktop: R, monitors: &[R], width: i32) -> R {
+  if width == 0 {
+    return r;
+  }
+  let bounds = monitors.iter().copied().find(|m| m.intersect(r) == Some(r)).unwrap_or(desktop);
+  r.intersect(R {
+    x: bounds.x + width,
+    y: bounds.y + width,
+    w: bounds.w - 2 * width,
+    h: bounds.h - 2 * width,
+  })
+  .unwrap_or(r)
+}
+
 impl Selection {
   unsafe fn new(s: &Scene, f: &Frame, x: i32, y: i32) -> Result<Self> {
     let (w, h) = (f.w, f.h);
@@ -588,9 +604,11 @@ impl Selection {
       lens,
     })
   }
-  unsafe fn update(&mut self, s: &Scene, f: &Frame, r: Option<R>, hover: bool, x: i32, y: i32) -> Result<()> {
-    rect(&self.cut, r, 0., self.radius)?;
-    let border = r.filter(|_| self.width > 0.);
+  unsafe fn update(&mut self, s: &Scene, f: &Frame, monitors: &[R], r: Option<R>, hover: bool, x: i32, y: i32) -> Result<()> {
+    let desktop = R { x: 0, y: 0, w: f.w, h: f.h };
+    let inner = r.map(|area| outline_inner(area, desktop, monitors, self.width as i32));
+    rect(&self.cut, inner, 0., self.radius)?;
+    let border = inner.filter(|_| self.width > 0.);
     rect(&self.edge, border, self.width, self.radius + self.width)?;
     let pad = self.width + self.shadow_width;
     rect(
@@ -706,7 +724,7 @@ pub fn select(
     let (cx, cy) = win::cursor();
     let (x, y) = (cx - v.x, cy - v.y);
     let mut drawing = Selection::new(&scene, f, x, y)?;
-    drawing.update(&scene, f, under(x, y).1, true, x, y)?;
+    drawing.update(&scene, f, monitors, under(x, y).1, true, x, y)?;
     scene.comp.WaitForCommitCompletion()?;
     HWND_NOW.store(h.0 as isize, Ordering::Release);
     let timing = win::show_selection(h);
@@ -791,7 +809,7 @@ pub fn select(
             under(x, y).1
           };
           let t = Instant::now();
-          drawing.update(&scene, f, r, anchor.is_none(), x, y)?;
+          drawing.update(&scene, f, monitors, r, anchor.is_none(), x, y)?;
           worst = worst.max(t.elapsed().as_micros());
           moves += 1;
         }
@@ -833,6 +851,17 @@ fn cap_bounds() -> R {
 #[cfg(test)]
 mod tests {
   use super::*;
+  #[test]
+  fn outline_stays_on_the_selected_monitor_without_clipping_spanning_drags() {
+    let desktop = area((0, 0), (4000, 2560));
+    let monitors = [area((0, 0), (1440, 2560)), area((1440, 659), (4000, 2099))];
+    let inner = outline_inner(monitors[1], desktop, &monitors, 1);
+    assert_eq!(inner, area((1441, 660), (3999, 2098)));
+    let across = area((1080, 900), (2030, 1300));
+    assert_eq!(outline_inner(across, desktop, &monitors, 2), across);
+    assert_eq!(outline_inner(desktop, desktop, &monitors, 0), desktop);
+  }
+
   #[test]
   fn thin_outline_survives_pixel_rounding_on_all_sides() {
     for scale in [1., 1.25, 1.5, 1.75, 2.] {

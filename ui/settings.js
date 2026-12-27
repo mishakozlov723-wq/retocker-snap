@@ -44,8 +44,7 @@
     "hex": "Под лупой показывается цвет пикселя (#RRGGBB) и координаты.",
     "sizeLabel": "Где показывать размер области, например 640 × 480.",
     "toolbar": "<b>Панель</b> — кнопки под областью. <b>Капсула</b> — снимок плавно уменьшается до миниатюры рядом с кнопками. Работает и для всего экрана. <b>Круглое меню</b> — рамка сворачивается в круг, вокруг кнопки. <b>Сразу действие</b> — без кнопок.",
-    "capStyle": "<b>Мини</b> — миниатюра и кнопки. <b>Фокус</b> — снимок крупнее, рядом видны размеры и формат. Нажми на миниатюру или карандаш, чтобы открыть редактор. Правый клик по капсуле откроет распознавание текста.",
-    "capAct": "Что сделать сразу после снимка. Кнопки копирования и сохранения останутся доступны и после редактирования.",
+    "capAct": "Нажми на миниатюру или карандаш, чтобы открыть редактор. Кнопки копирования и сохранения останутся доступны и после редактирования.",
     "capPos": "<b>На месте снимка</b> — капсула собирается там, где была рамка. <b>Внизу</b> и <b>вверху</b> — снимок перетекает к краю того монитора, где выделял.",
     "capSec": "Пока мышка на капсуле, отсчёт приостановлен. При значении 0 капсулу можно закрыть крестиком или клавишей Esc.",
     "instantAction": "Что сделать со снимком, когда отпускаешь мышь.",
@@ -188,9 +187,8 @@
     seg('instantAction', 'Действие сразу', 'также по двойному клику внутри выделения', ACT) +
     seg('barStyle', 'Вид панели', '', [['pill', 'Капсула'], ['square', 'Прямая'], ['light', 'Светлая']]) +
     sw('barLabels', 'Подписи на кнопках', 'не только иконки') +
-    sec('Капсула') +
-    seg('capStyle', 'Вид капсулы', 'правый клик по капсуле откроет меню текста', [['mini', 'Мини'], ['focus', 'Фокус']]) +
-    seg('capAct', 'Что сделать сразу', '', [['copy', 'Копировать'], ['save', 'Сохранить'], ['none', 'Ничего']]) +
+    sec('Капсула «Штрих»') +
+    seg('capAct', 'Что сделать сразу', 'Правый клик по капсуле откроет меню текста', [['copy', 'Копировать'], ['save', 'Сохранить'], ['none', 'Ничего']]) +
     seg('capPos', 'Где появится', '', [['place', 'На месте снимка'], ['bottom', 'Внизу экрана'], ['top', 'Вверху экрана']]) +
     rng('capSec', 'Сама спрячется через', '0 — закрыть крестиком или клавишей Esc', 0, 10, 1, ' с') +
     sec('Круглое меню') +
@@ -253,6 +251,7 @@
   P.app = () => H('Программа', '') +
     `<label class="row">${lbl('Запускать вместе с Windows', 'PrintScreen работает сразу после включения')}<input type="checkbox" class="sw" id="auto"></label>` +
     sw('startHidden', 'Не открывать окно при запуске', 'программа ждёт в трее') +
+    sw('nativeSelection', 'Ускорение захвата Windows', 'Direct3D и DirectComposition для «Штриха». Для сложных эффектов Snap сам выберет совместимый режим.') +
     seg('iconW', 'Иконки', '', [['light', 'Тонкие'], ['regular', 'Обычные'], ['bold', 'Жирные'], ['fill', 'Залитые']]) +
     sec('Обновления') +
     `<div class="row col upd"><div class="rt"><div class="status" id="ust"><i></i><span>Версия …</span></div><div class="btns"><button class="btn" id="uchk">${ic('arrows-clockwise')}Проверить</button><button class="btn pri" id="uins" hidden>${ic('download-simple')}Обновить</button></div></div><div class="unotes" id="unotes" hidden></div><div class="pbar" id="upb" hidden><b></b></div></div>` +
@@ -282,7 +281,7 @@
     const s = S(), dis = (k, off) => document.querySelectorAll(`[data-row="${k}"]`).forEach(r => r.classList.toggle('dis', !!off));
     dis('crossStyle', !s.cross); ['magZoom', 'magSize', 'magShape', 'hex'].forEach(k => dis(k, !s.mag));
     dis('instantAction', s.toolbar !== 'instant'); ['barStyle', 'barLabels'].forEach(k => dis(k, s.toolbar !== 'auto'));
-    ['capStyle', 'capAct', 'capPos', 'capSec'].forEach(k => dis(k, s.toolbar !== 'capsule'));
+    ['capAct', 'capPos', 'capSec'].forEach(k => dis(k, s.toolbar !== 'capsule'));
     ['radAct', 'radSize', 'radSec', 'radSpin', 'radThumb', 'radLabels'].forEach(k => dis(k, s.toolbar !== 'radial'));
     ['cardPos', 'cardSec'].forEach(k => dis(k, !s.cardOn)); dis('saveQ', s.saveFmt !== 'jpg');
     dis('frameGlow', s.frame !== 'solid' && s.frame !== 'neon'); dis('handleSize', s.handles === 'none'); dis('histLimit', !s.histOn);
@@ -311,7 +310,7 @@
   let pt = 0;
   function afterSet(k) {
     fill();
-    if (dm && ['toolbar', 'capStyle', 'capPos'].includes(k) && S().toolbar === 'capsule') dm.restart(true);
+    if (dm && ['toolbar', 'capPos'].includes(k) && S().toolbar === 'capsule') dm.restart(true);
     else if (dm) dm.update();
     if (k === 'iconW') location.reload();
     if (k === 'saveName' || k === 'saveFmt') namePrev();

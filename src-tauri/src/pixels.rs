@@ -29,6 +29,11 @@ thread_local! {
   static CACHE: RefCell<Option<Mapping>> = const { RefCell::new(None) };
 }
 static EXPIRES: AtomicU64 = AtomicU64::new(0);
+static REGION: std::sync::Mutex<Option<(u64,cap::R)>> = std::sync::Mutex::new(None);
+
+pub fn region(n:u64,r:Option<cap::R>) {
+  *REGION.lock().unwrap_or_else(|e|e.into_inner())=r.map(|r|(n,r));
+}
 
 pub fn trim_idle(app: &tauri::AppHandle) {
   let deadline = EXPIRES.load(Ordering::Relaxed);
@@ -59,11 +64,13 @@ fn post(view: tauri::webview::PlatformWebview, n: u64, released: u64) -> Result<
   let core: ICoreWebView2_17 = unsafe { view.controller().CoreWebView2() }.and_then(|v| v.cast()).map_err(|_| "webview")?;
   let frame = cap::FRAME.lock().unwrap_or_else(|e| e.into_inner());
   let (_, f) = frame.as_ref().filter(|(id, _)| *id == n).ok_or("expired")?;
-  let (w, h) = (f.w, f.h);
-  let len = f.bgrx().len();
-  if w <= 0 || h <= 0 || len as u64 != w as u64 * h as u64 * 4 {
+  let all=cap::R{x:0,y:0,w:f.w,h:f.h};
+  let r=REGION.lock().unwrap_or_else(|e|e.into_inner()).filter(|(id,_)|*id==n).map(|(_,r)|r).unwrap_or(all);
+  if all.intersect(r)!=Some(r) {
     return Err("dimensions".into());
   }
+  let (w,h)=(r.w,r.h);
+  let len=w as usize*h as usize*4;
   let cached = CACHE.with(|cache| cache.borrow_mut().take()).filter(|m| m.shot == released && m.len == len);
   let reused = cached.is_some();
   let mut mapping = match cached {
@@ -76,7 +83,11 @@ fn post(view: tauri::webview::PlatformWebview, n: u64, released: u64) -> Result<
     return Err("mapping".into());
   }
   // Exactly len writable bytes, before posting to JS. No reference escapes.
-  copy_rgba(unsafe { std::slice::from_raw_parts_mut(ptr, len) }, f.bgrx());
+  let dst=unsafe { std::slice::from_raw_parts_mut(ptr, len) };
+  for (row,line) in dst.chunks_exact_mut(w as usize*4).enumerate() {
+    let offset=((r.y as usize+row)*f.w as usize+r.x as usize)*4;
+    copy_rgba(line,&f.bgrx()[offset..offset+line.len()]);
+  }
   drop(frame);
   let meta = serde_json::json!({"kind":"snap-rgba","n":n,"w":w,"h":h,"reused":reused,"packMs":t.elapsed().as_millis() as u64});
   unsafe {

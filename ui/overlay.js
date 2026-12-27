@@ -49,10 +49,10 @@
       try {
         buffer = event.getBuffer();
         if (!job || job.d !== D || meta.n !== job.d.n) return;
-        const { w, h } = job.d;
+        const { w, h } = job.d.region || job.d;
         if (w !== meta.w || h !== meta.h || !w || !h || buffer.byteLength !== w * h * 4) throw Error('dimensions');
         const received = performance.now();
-        st.pixels(buffer, w, h, job.W, job.H, dpr);
+        st.pixels(buffer, w, h, job.W, job.H, dpr, job.cfg, job.d.region);
         job.finish({ received, pack: meta.packMs, reused: meta.reused });
       } catch (e) {
         if (job && meta.n === job.d.n) job.finish(null, 'draw');
@@ -67,10 +67,10 @@
       if (pending && e.payload === pending.d.n) pending.finish(null, 'unavailable');
     });
   }
-  function sharedFrame(d, W, H) {
+  function sharedFrame(d, W, H, cfg) {
     if (!sharedAvailable) return Promise.resolve(null);
     return new Promise(resolve => {
-      const job = pending = { d, W, H, finish(value, reason) {
+      const job = pending = { d, W, H, cfg, finish(value, reason) {
         if (pending !== job) return;
         clearTimeout(timer);
         pending = null;
@@ -99,7 +99,7 @@
     st.ai = !!(c.groqKey || '').trim();
     clearFrame();
     const t0 = performance.now();
-    const shared = await sharedFrame(d, W, H);
+    const shared = await sharedFrame(d, W, H, d.mode === 'text' ? null : c);
     if (D !== d) return;
     let received = shared?.received;
     if (!shared) {
@@ -116,12 +116,25 @@
     }
     const dt = Math.round(performance.now() - t0);
     const read = Math.round(received - t0);
-    RS.log(`ovl frame ${d.n} path=${shared ? 'shared' : 'bmp'} reuse=${+!!shared?.reused} size=${d.w}x${d.h} grab_ms=${d.grabMs} native_ms=${d.prepareMs} read_ms=${read} pack_ms=${shared?.pack || 0} draw_ms=${shared ? dt - read : 0} decode_ms=${shared ? 0 : dt - read} total_ms=${dt}`);
+    const sent = shared && d.region || d;
+    RS.log(`ovl frame ${d.n} path=${shared ? 'shared' : 'bmp'} reuse=${+!!shared?.reused} size=${sent.w}x${sent.h} region=${+!!d.region} grab_ms=${d.grabMs} native_ms=${d.prepareMs} read_ms=${read} pack_ms=${shared?.pack || 0} draw_ms=${shared ? dt - read : 0} decode_ms=${shared ? 0 : dt - read} total_ms=${dt}`);
     st.shotId = d.n;
     st.cfg(c);
     a0 = null; r = null; drag = null; hov = null; state = 'idle';
     document.body.className = '';
     if (d.mode === 'edit') return startEdit(d);
+    if (d.region) {
+      // The Win32 selection is still visible. Stage only the exact crop
+      // before releasing it. Never replay the entrance or flash a full frame.
+      const box = d.region;
+      r = { x: sc(box.x), y: sc(box.y), w: sc(box.w), h: sc(box.h) };
+      state = 'handoff'; busy = true;
+      st.holdCrop(r);
+      root.classList.add('ready');
+      await RS.invoke('ovl_ready', { n: d.n });
+      if (D === d && state === 'handoff') return capsule();
+      return;
+    }
     mx = (d.cur ? d.cur[0] : W * dpr / 2) / dpr; my = (d.cur ? d.cur[1] : H * dpr / 2) / dpr;
     const full = d.mode === 'full';
     // the dim is ready before the window shows and plays once it is really on screen
@@ -184,11 +197,13 @@
   function adjust() {
     state = 'adjust';
     st.hint('');
-    st.select(r, true);
     st.cursor(0, 0, false);
+    // The capsule already has the final rectangle. Avoid measuring a size
+    // label and building handles only to hide them in this same frame.
+    if (D?.mode !== 'text' && C().toolbar === 'capsule') return capsule();
+    st.select(r, true);
     if (D && D.mode === 'text') return act_('ocr');
     if (C().toolbar === 'instant') return act_(C().instantAction || 'copy');
-    if (C().toolbar === 'capsule') return capsule();
     if (C().toolbar === 'radial') return radial();
     st.bar(true);
   }
@@ -221,7 +236,7 @@
     RS.invoke('ovl_focus', { on: false }).catch(() => {});
     const d = D, c = C(), a = c.capAct || 'copy';
     const job = a !== 'none' ? RS.invoke('shot_do', { r: rpx(), action: a, card: false }).then(() => '', e => String(e || 'Не получилось')) : Promise.resolve('');
-    await st.capOpen(c.capPos || 'place', monsCss());
+    await st.capOpen(c.capPos || 'place', monsCss(), r);
     if (state !== 'capsule' || D !== d) return;
     capPass(true);
     RS.log('capsule up for ' + (+C().capSec || 0) + ' s');
@@ -270,7 +285,8 @@
     await capPass(false);
     await RS.invoke('ovl_focus', { on: true }).catch(() => {});
     let res = null;
-    try { res = await ED.open({ url: st.url, surface: st.surface, r, px: rpx(), T: R.T, mons: monsCss(), cfg: C(), dpr, thumb: R.gh, thumbRadius: R.radius }); }
+    const px = st.crop ? { ...rpx(), x: 0, y: 0 } : rpx();
+    try { res = await ED.open({ url: st.url, surface: st.surface, r, px, T: R.T, mons: monsCss(), cfg: C(), dpr, thumb: R.gh, thumbRadius: R.radius }); }
     catch (e) { RS.log('editor ' + e); }
     if (state !== 'editor' || st._cap !== R) return;
     state = 'capsule';
@@ -279,7 +295,6 @@
     capHov = !!((R.p && R.p.matches(':hover')) || R.gh.matches(':hover'));
     if (res && res.changed && st._cap === R) {
       st.capDone(res.copied ? 'copy' : 'save', true, res.copied ? 'Правки скопированы' : 'Правки сохранены');
-      R.p.querySelector('.ct small').textContent = `${res.w} × ${res.h} · ${R.fmt}`;
     }
     armCap();
   }
@@ -307,9 +322,11 @@
   let radT = 0, radHov = false;
   const rpx = () => ({ x: P(r.x), y: P(r.y), w: Math.max(1, P(r.x + r.w) - P(r.x)), h: Math.max(1, P(r.y + r.h) - P(r.y)) });
   async function radial() {
+    const d = D;
     state = 'radial'; busy = true; radHov = false;
     st.cursor(0, 0, false);
     await st.radOpen();
+    if (D !== d || state !== 'radial') return;
     busy = false;
     const a = C().radAct;
     if (a && a !== 'none') await radDo(a); else armRad();
@@ -321,11 +338,13 @@
   }
   async function radDo(a) {
     if (busy || state !== 'radial' || !r) return;
+    const d = D;
     busy = true; clearTimeout(radT);
     st.radBusy(a);
     let ok = true, txt = '';
     try { await RS.invoke('shot_do', { r: rpx(), action: a, card: false }); }
     catch (e) { ok = false; txt = String(e || '').slice(0, 40); RS.log('shot_do ' + e); }
+    if (D !== d || state !== 'radial') return;
     st.radDone(a, ok, ok ? '' : txt || 'Не получилось');
     busy = false;
     armRad();
@@ -333,7 +352,8 @@
   async function radEnd() {
     if (state !== 'radial') return;
     state = 'closing'; clearTimeout(radT);
-    try { await Promise.race([st.radClose(), wait(900)]); } finally { close(); }
+    const d = D;
+    try { await Promise.race([st.radClose(), wait(900)]); } finally { if (D === d && state === 'closing') close(); }
   }
   st.onRad = a => a === 'close' ? radEnd() : radDo(a);
   st.onRadHover = on => { radHov = on; if (on) clearTimeout(radT); else armRad(); };
@@ -437,7 +457,7 @@
     if (state === 'capsule') return capDo(action);
     if (busy || !r || r.w < 1 || r.h < 1) return;
     busy = true; document.body.classList.add('busy');
-    const c = C();
+    const c = C(), d = D;
     const R = { x: P(r.x), y: P(r.y), w: Math.max(1, P(r.x + r.w) - P(r.x)), h: Math.max(1, P(r.y + r.h) - P(r.y)) };
     const job = RS.invoke('shot_do', { r: R, action }).catch(e => RS.log('shot_do ' + e));
     // where the corner card appears (the main monitor)
@@ -449,7 +469,7 @@
     }
     await st.outro(c.cardOn ? c.post : (c.post === 'fly' ? 'shrink' : c.post), tgt);
     await job;
-    close();
+    if (D === d) close();
   }
 
   function close() {

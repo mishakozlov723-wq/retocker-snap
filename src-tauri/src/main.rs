@@ -4,9 +4,11 @@
 mod cap;
 mod cfg;
 mod clip;
+mod desktop;
 mod hist;
 mod hook;
 mod logx;
+mod native;
 mod ocr;
 mod pixels;
 mod setup;
@@ -102,7 +104,13 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
   let v = cap::virtual_screen();
   let screens = cap::monitors();
   let previous = cap::FRAME.lock().unwrap_or_else(|e| e.into_inner()).take().map(|(_, f)| f);
-  let (frame, capture) = match cap::grab(v, &screens, previous) {
+  let use_gpu = cfg::bool_("nativeSelection",true);
+  let grabbed = if use_gpu {
+    desktop::grab(v, &screens, previous)
+  } else {
+    cap::grab(v, &screens, previous).map(|(f,t)| (f,t,false))
+  };
+  let (frame, capture, accelerated) = match grabbed {
     Ok(snapshot) => snapshot,
     Err(e) => {
       logx::log(&format!("grab failed: {e}"));
@@ -112,16 +120,37 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
   };
   let n = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
   let (fx, fy, fw, fh) = (frame.x, frame.y, frame.w, frame.h);
-  *cap::FRAME.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, frame));
   let grab_ms = started.elapsed().as_millis() as u64;
+  if use_gpu && !accelerated { desktop::prepare_burst(screens.clone()); }
+  logx::log(&format!("capture frame={n} accelerated={} grab_ms={grab_ms}", u8::from(accelerated)));
   let skip = [OVL.load(Ordering::SeqCst), CARD.load(Ordering::SeqCst), MAIN.load(Ordering::SeqCst)];
-  let wins: Vec<Value> = cap::windows(&skip).into_iter().map(|w| json!({ "x": w.x - fx, "y": w.y - fy, "w": w.w, "h": w.h, "t": w.title })).collect();
+  let wins: Vec<cap::R> = cap::windows(&skip).into_iter().map(|w| cap::R { x: w.x - fx, y: w.y - fy, w: w.w, h: w.h }).collect();
+  let bounds: Vec<cap::R> = screens.iter().map(|m| cap::R { x: m.x - fx, y: m.y - fy, w:m.w, h:m.h }).collect();
   let mons: Vec<Value> = screens.into_iter().map(|m| json!({ "x": m.x - fx, "y": m.y - fy, "w": m.w, "h": m.h, "p": m.primary })).collect();
   let (cx, cy) = win::cursor();
   let ov = h(&OVL);
   win::fit_selection(ov, RECT { left: fx, top: fy, right: fx + fw, bottom: fy + fh });
-  let last = LAST.lock().unwrap_or_else(|e| e.into_inner()).map(|r| json!({ "x": r.x - fx, "y": r.y - fy, "w": r.w, "h": r.h }));
+  let last = LAST.lock().unwrap_or_else(|e| e.into_inner()).map(|r| cap::R {x:r.x-fx, y:r.y-fy, ..r});
+  let mut hold = None;
+  let mut selected = None;
+  if native::supported(mode) {
+    match native::select(n, started, &frame, &wins, &bounds, last) {
+      Ok(Some((r, stage))) => { selected = Some(r); hold = Some(stage); }
+      Ok(None) => {
+        *cap::FRAME.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, frame));
+        ACTIVE.store(false, Ordering::SeqCst);
+        return;
+      }
+      Err(e) => logx::log(&format!("native frame={n} fallback={:08x}",e.code().0)),
+    }
+  } else if mode == "full" && cfg::str_("toolbar","capsule")=="capsule" {
+    selected = bounds.iter().copied().find(|r| cx-fx>=r.x && cx-fx<r.x+r.w && cy-fy>=r.y && cy-fy<r.y+r.h);
+  }
+  let started = if selected.is_some() { std::time::Instant::now() } else { started };
+  *cap::FRAME.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, frame));
+  pixels::region(n,selected);
   let mut payload = json!({ "n": n, "w": fw, "h": fh, "wins": wins, "mons": mons, "cur": [cx - fx, cy - fy], "mode": mode, "last": last, "cfg": cfg::all() });
+  if let Some(r) = selected { payload["region"] = json!(r); }
   if let (Some(p), Some(x)) = (payload.as_object_mut(), extra.as_object()) {
     for (k, v) in x {
       p.insert(k.clone(), v.clone());
@@ -156,6 +185,7 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
       ovl_hide();
     }
   });
+  if let Some(stage) = hold { stage.handoff(n); }
 }
 
 fn visible(hw: HWND) -> bool {
@@ -188,6 +218,7 @@ fn ovl_guard(app: AppHandle) {
     loop {
       std::thread::sleep(Duration::from_millis(30));
       pixels::trim_idle(&app);
+      desktop::trim();
       let ov = h(&OVL);
       if ov.0.is_null() {
         continue;
@@ -246,7 +277,7 @@ fn ovl_warm(app: AppHandle) {
 /// full screen / window / last area: no overlay, straight to the action
 fn quick(app: &AppHandle, kind: &str) {
   // the capsule and the round menu play on the overlay even for the whole screen
-  if kind == "full" && matches!(cfg::all().get("toolbar").and_then(|v| v.as_str()), Some("capsule") | Some("radial")) {
+  if kind == "full" && matches!(cfg::str_("toolbar", "capsule").as_str(), "capsule" | "radial") {
     start_overlay(app, "full");
     return;
   }
@@ -506,6 +537,7 @@ fn ovl_ready(n: u64) {
       win::set_clickthrough(ov, false);
     }
     let presented = win::show_selection(ov);
+    native::presented(n);
     if let Some((id, start, capture)) = SHOT_START.lock().unwrap_or_else(|e| e.into_inner()).take() {
       if id == n {
         let line = format!(
@@ -961,6 +993,7 @@ fn on_second(app: &AppHandle, args: Vec<String>) {
       return;
     }
     if let Some(s) = setup::arg_after(&args, "--test-sel") {
+      if native::test_select(&s) { return; }
       let _ = app.emit_to("ovl", "test_sel", s);
       return;
     }
@@ -1000,6 +1033,7 @@ fn run_app(ctx: tauri::Context<tauri::Wry>, autostarted: bool) {
         std::thread::spawn(|| sys::print_screen_snipping(false));
       }
       logx::log(&format!("start v{} autostart={autostarted} updated={}", app.package_info().version, UPDATED.get().map(|s| s.as_str()).unwrap_or("")));
+      if cfg::bool_("nativeSelection", true) { std::thread::spawn(desktop::warm_renderer); }
       let v = cap::virtual_screen();
 
       // the overlay: the frozen screen over every monitor, created once and kept hidden so it opens instantly

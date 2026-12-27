@@ -141,40 +141,30 @@
 .st.soft .hole::after{content:'';position:absolute;inset:0;background:var(--dim);opacity:.4;pointer-events:none}
 /* Capsule. Only the image changes size. The complete plate fades in on a separate layer. */
 .st .cp,.st .cp *{box-sizing:border-box}
-.st .cp{position:absolute;width:max-content;display:flex;align-items:center;padding:8px;isolation:isolate;
-  font:600 14px/1.35 Manrope,'Segoe UI',sans-serif;color:#f8f8fc;cursor:default;
-  border:1px solid #ffffff35;background:linear-gradient(132deg,#24242dfc,#15151dfc);
-  box-shadow:0 28px 54px -14px #120f2c88,0 5px 16px #100b262e,inset 0 1px #ffffff0f;
-  border-radius:24px;transform:translate3d(0,0,0)}
+.st .veil{position:absolute;inset:0}
+.st .shade.flying{inset:auto;z-index:1;pointer-events:none;border-radius:var(--fr);will-change:transform,opacity}
+.st .shade.flying .veil{display:none}
+.st .shade.flying .blur{filter:none!important;transform-origin:0 0;will-change:transform}
+.st .cp{position:absolute;width:max-content;display:flex;align-items:center;padding:5px 6px;gap:6px;isolation:isolate;
+  font:600 14px/1.35 Manrope,'Segoe UI',sans-serif;color:#f4f6fb;cursor:default;
+  background:linear-gradient(146deg,#27292d,#17191e 70%);border-radius:14px;
+  box-shadow:0 9px 22px -6px #03122556,0 2px 6px #00142721,inset 0 0 0 1px #ffffff36,inset 0 1px #ffffff09}
 .st .cp.ready{pointer-events:auto}
-.st .cp.mini{border-radius:36px;padding:6px;background:linear-gradient(155deg,#25262f,#12131a 75%);
-  box-shadow:0 12px 30px -6px #0e092b66,0 3px 8px #10102330,inset 0 1px #ffffff0f}
-.st .cp .slot{width:86px;height:56px;border-radius:15px;flex:none;background:#12131f}
-.st .cp.mini .slot{width:64px;height:46px;border-radius:25px;margin-right:8px;background:#1b1b20}
-.st .cp .ct{display:flex;flex-direction:column;gap:5px;width:152px;padding:0 15px 0 16px;flex:none;white-space:nowrap}
-.st .cp.mini .ct{display:none}
-.st .cp .ct b{font-weight:750;display:flex;align-items:center;gap:7px;letter-spacing:-.32px;font-size:14px}
-.st .cp .ct small{font-size:11.5px;letter-spacing:.1px;font-variant-numeric:tabular-nums;color:#aaabb9}
-.st .cp .ck{border-radius:50%;display:grid;place-items:center;background:#94f3c7;color:#132b24;width:16px;height:16px;flex:none}
-.st .cp svg,.st .cpg svg{width:21px;height:21px;fill:currentColor;stroke:none;flex:none}
-.st .cp .ck svg{width:11px;height:11px}
-.st .cp .actions{display:flex;gap:3px;align-items:center}
-.st .cp .actions i{width:1px;height:22px;background:#ffffff24;margin:0 4px}
+.st .cp .slot{position:relative;flex:none;width:49px;height:34px;border-radius:9px;will-change:auto}
+.st .cp .slot .pixels{width:100%;height:100%}
+.st .cp svg{width:18px;height:18px;fill:currentColor;stroke:none;flex:none}
+.st .cp .actions{display:flex;gap:1px;align-items:center}
+.st .cp .actions svg{stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.st .cp .actions i{width:1px;height:16px;background:#ffffff30;margin:0 5px}
 .st .cp button{all:unset;display:inline-flex;align-items:center;justify-content:center;position:relative;
-  cursor:pointer;height:40px;width:40px;border-radius:13px;color:#e5e6ef;transition:background .16s,color .16s}
-.st .cp button:hover{background:#ffffff19;color:#fff}
+  cursor:pointer;height:34px;width:34px;border-radius:11px;transition:background .14s,color .14s}
+.st .cp button:hover{background:#ffffff1a}
 .st .cp button:focus-visible{outline:2px solid #c8ffec;outline-offset:2px}
-.st .cp button:active,.st .cp button.act{filter:brightness(.86)}
-.st .cp button[data-a=copy]{background:#f2f1f8;color:#20202a}
-.st .cp button[data-a=close]{color:#9999ac}
+.st .cp button:active,.st .cp button.act{background:#ffffff30}
+.st .cp button[data-a=copy]{color:#a0f4d0}
+.st .cp button[data-a=close]{color:#bec6ce}
 .st .cp button[data-a=close] svg{width:17px;height:17px}
-.st .cp.mini .actions button{border-radius:50%}
-.st .cp.mini .actions button svg{width:20px;height:20px}
-.st .cp.mini button[data-a=copy]{background:#b4f1d7}
-.st .cp.mini button[data-a=close]{color:#c3c4cf}
-.st .cp.mini button[data-a=close] svg{width:16px;height:16px}
-.st .cp.ready button[data-a=copy]:hover{background:#cfefe7}
-.st .cp.ready button[data-a=close]:hover{color:white;background:#b34451}
+.st .cp.ready button[data-a=close]:hover{color:white;background:#e4595d}
 .st .cp .actions button:before,.st .cp .result,.st .cp .text-menu{position:absolute;bottom:calc(100% + 8px);padding:7px 10px;
   color:white;font-size:12px;background:#1a1b24;border-radius:9px;white-space:nowrap;pointer-events:none}
 .st .cp .actions button:before{content:attr(aria-label);bottom:calc(100% + 13px);opacity:0;transition:opacity .16s}
@@ -193,4 +183,4 @@
 .st .ghost.cpg::after{content:'';position:absolute;inset:0;box-shadow:inset 0 0 0 1px #fff3;border-radius:inherit;pointer-events:none}
 .st .ghost.cpg:not(.edok) .edp{display:none}
 .st .ghost.cpg.edok .edp{background:#0a0c2073}
-.st .ghost.cpg.edok .edp svg{width:23px;height:23px}
+.st .ghost.cpg.edok .edp svg{width:18px;height:18px}

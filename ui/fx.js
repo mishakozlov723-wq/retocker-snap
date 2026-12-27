@@ -25,7 +25,9 @@
     const el = $e('div', 'st', root);
     const shade = $e('div', 'shade', el);
     let blur = $e('img', 'blur', shade);
-    $e('div', 'tint', shade);
+    const veil = $e('div', 'veil', shade);
+    $e('div', 'tint', veil);
+    let single = false;
     const hole = $e('div', 'hole', el);
     let sharp = $e('img', '', hole);
     const cx = $e('div', 'cx', el), cy = $e('div', 'cy', el);
@@ -43,7 +45,7 @@
     const cap = $e('div', 'rad', el);
     const st = { el, W: 0, H: 0, dpr: 1, url: '', r: null, adj: false, c: {}, ai: false, onAct: null, cv: null, cvx: null };
     // load every font weight the capsule uses right away, so it never measures or paints with a fallback font
-    const FONTS = ['600 12px Manrope', '600 11.5px Manrope', '750 14px Manrope'];
+    const FONTS = ['600 12px Manrope'];
     const fontsReady = () => document.fonts ? Promise.all(FONTS.map(f => document.fonts.load(f).catch(() => {}))) : Promise.resolve();
     fontsReady();
 
@@ -87,10 +89,11 @@
         blur.replaceWith(bg); sharp.replaceWith(fg);
         blur = bg; sharp = fg;
       }
+      single = false;
       st.W = W; st.H = H; st.dpr = dpr || 1;
       for (const i of [blur, sharp]) { i.style.width = W + 'px'; i.style.height = H + 'px'; }
       st.cv = st.cvx = null;
-      st.surface = null; st.url = '';
+      st.surface = null; st.crop = null; st.url = '';
     }
     st.frame = (url, W, H, dpr) => {
       layers('img', W, H, dpr);
@@ -98,15 +101,25 @@
       blur.src = sharp.src = url;
       return blur.decode();
     };
-    st.pixels = (buffer, w, h, W, H, dpr) => {
+    st.pixels = (buffer, w, h, W, H, dpr, cfg, crop) => {
       layers('canvas', W, H, dpr);
       // Borrow, do not modify or retain the read-only WebView2 ArrayBuffer.
       // putImageData is synchronous. Only the canvas pixels outlive this call.
       const data = new ImageData(new Uint8ClampedArray(buffer), w, h);
-      for (const layer of [blur, sharp]) {
-        layer.width = w; layer.height = h;
-        layer.getContext('2d', { alpha: false }).putImageData(data, 0, 0);
+      // A plain tint can expose the original directly. Keep the second
+      // desktop only for filters and effects which need two different images.
+      single = cfg?.toolbar === 'capsule' && !cfg.blur && !cfg.gray &&
+        CSS.supports('clip-path', 'path(evenodd, "M0 0H1V1Z")');
+      blur.width = w; blur.height = h;
+      if (crop) {
+        st.crop = crop;
+        blur.style.width = w / dpr + 'px'; blur.style.height = h / dpr + 'px';
       }
+      blur.getContext('2d', { alpha: false, willReadFrequently: true }).putImageData(data, 0, 0);
+      if (!single && !crop) {
+        sharp.width = w; sharp.height = h;
+        sharp.getContext('2d', { alpha: false }).putImageData(data, 0, 0);
+      } else sharp.width = 0;
       st.surface = blur;
     };
     st.releaseFrame = () => {
@@ -115,7 +128,7 @@
         else layer.removeAttribute('src');
       }
       lens.hidden = true; lens.width = 0;
-      st.surface = null;
+      st.surface = null; st.crop = null;
       g.style.backgroundImage = '';
       st.url = ''; st.cv = st.cvx = null;
     };
@@ -181,6 +194,13 @@
 
     function place() {
       const r = st.r; if (!r) return;
+      // Cut the static selection out of the tint, never out of the image.
+      // Keep the wave inside this wrapper so its transform is independent.
+      if (single) {
+        const { x, y, w, h } = r;
+        const d = Math.min(st.c.frameR, w / 2, h / 2), l = x + w, b = y + h;
+        veil.style.clipPath = `path(evenodd, "M0 0H${st.W}V${st.H}H0Z M${x+d} ${y}H${l-d}Q${l} ${y} ${l} ${y+d}V${b-d}Q${l} ${b} ${l-d} ${b}H${x+d}Q${x} ${b} ${x} ${b-d}V${y+d}Q${x} ${y} ${x+d} ${y}Z")`;
+      }
       hole.style.transform = `translate(${r.x}px,${r.y}px)`;
       hole.style.width = r.w + 'px'; hole.style.height = r.h + 'px';
       sharp.style.transform = `translate(${-r.x}px,${-r.y}px)`;
@@ -212,7 +232,7 @@
       if (st.adj) return;
       const prev = st.r;
       if (r && prev && r.x === prev.x && r.y === prev.y && r.w === prev.w && r.h === prev.h && fr.classList.contains('hov')) return;
-      if (!r) { el.classList.add('nohole'); el.classList.remove('soft'); fr.style.visibility = 'hidden'; lab.classList.remove('on'); st.r = null; return; }
+      if (!r) { veil.style.clipPath = ''; el.classList.add('nohole'); el.classList.remove('soft'); fr.style.visibility = 'hidden'; lab.classList.remove('on'); st.r = null; return; }
       el.classList.remove('nohole'); el.classList.add('soft'); fr.style.visibility = ''; fr.classList.add('hov');
       st.r = r; place();
     };
@@ -389,9 +409,16 @@
       edit: ['pencil-simple', 'Редактировать'], close: ['x', 'Закрыть'],
       ocr: ['text-t', 'Скопировать текст', 'Текст скопирован'], ai: ['sparkle', 'Текст через ИИ', 'Ответ ИИ скопирован']
     };
+    const lineIcons = {
+      copy:'<rect x="8" y="8" width="13" height="13" rx="3"/><path d="M5 16a2.5 2.5 0 0 1-2-2.5V6a3 3 0 0 1 3-3h7.5A2.5 2.5 0 0 1 16 5"/>',
+      save:'<path d="M12 3v12m-5-5 5 5 5-5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>',
+      edit:'<path d="m15 5 4 4M3.5 20.5l4.8-.9L20.4 7.5a2.2 2.2 0 0 0 0-3.1l-.8-.8a2.2 2.2 0 0 0-3.1 0L4.4 15.7z"/>',
+      close:'<path d="m6 6 12 12M6 18 18 6"/>',
+    };
     function capButton(id, label = false) {
       const [icon, title] = capActions[id];
-      return `<button data-a="${id}" aria-label="${title}">${RS.ic(icon)}${label ? title : ''}</button>`;
+      const svg = lineIcons[id] ? `<svg viewBox="0 0 24 24" aria-hidden="true">${lineIcons[id]}</svg>` : RS.ic(icon);
+      return `<button data-a="${id}" aria-label="${title}">${svg}${label ? title : ''}</button>`;
     }
     function textMenu(show) {
       const R = st._cap;
@@ -415,34 +442,102 @@
       if (st.onCapHover) st.onCapHover(false);
     });
 
-    // Invert the travel curve at the point where the image clears the first control.
-    // The plate fades in as one layer, so a moving crop never uncovers icons one by one.
-    function revealAt(distance, gap) {
-      const need = 1 - Math.max(0, gap - 1) / Math.max(1, distance);
+    // Construct all four controls once, before the first capture.
+    const plate = $e('div', 'cp stroke');
+    plate.innerHTML = `<div class="slot ghost cpg"><canvas class="pixels"></canvas></div>
+      <div class="actions">${capButton('copy')}${capButton('save')}${capButton('edit')}<i></i>${capButton('close')}</div>
+      <div class="text-menu" hidden></div><div class="result" role="status"></div>`;
+    if (window.ED) {
+      const photo = plate.querySelector('.slot');
+      photo.dataset.a = 'edit';
+      $e('div', 'edp', photo).innerHTML = ED.penIcon();
+    }
+
+    // Invert the travel easing at the 6px gap before the copy button.
+    function revealAt(travel) {
+      if (travel <= 6) return .79;
       const cubic = (t, a, b) => 3 * (1 - t) ** 2 * t * a + 3 * (1 - t) * t * t * b + t ** 3;
       let lo = 0, hi = 1;
       for (let i = 0; i < 12; i++) {
         const mid = (lo + hi) / 2;
-        if (cubic(mid, .12, 1) < need) lo = mid; else hi = mid;
+        if (travel * (1 - cubic(mid, .12, 1)) > 6) lo = mid; else hi = mid;
       }
-      return Math.min(.94, Math.max(.57, cubic(hi, .27, .17)));
+      return Math.max(.79, cubic(hi, .27, .19));
     }
-    st.capOpen = async (pos, mons) => {
-      const c = st.c, r = st.r; if (!r) return;
-      fr.style.visibility = 'hidden'; lab.classList.remove('on'); st.bar(false); mag.classList.remove('on'); el.classList.remove('crs', 'soft');
-      // Remove the selection tint in the same frame as the cutout. Never tint the whole screen.
-      st.shadeOff();
-      el.classList.add('nohole');
-      const mini = c.capStyle !== 'focus', fmt = c.saveFmt === 'jpg' ? 'JPG' : 'PNG';
-      const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 390;
-      const phase = mini ? 'mini-in' : 'focus-in';
-      const pixels = (x, w) => Math.max(1, Math.round((x + w) * st.dpr) - Math.round(x * st.dpr));
-      const p = $e('div', 'cp ' + (mini ? 'mini' : 'focus'), cap);
-      p.innerHTML = `<div class="slot"></div>
-        <div class="ct"><b><i class="ck">${RS.ic('check', 'bold')}</i>Снимок готов</b><small>${pixels(r.x, r.w)} × ${pixels(r.y, r.h)} · ${fmt}</small></div>
-        <div class="actions">${capButton('copy')}${capButton('save')}${capButton('edit')}<i></i>${capButton('close')}</div>
-        <div class="text-menu" hidden>${capButton('ocr', true)}${st.ai ? capButton('ai', true) : ''}</div>
-        <div class="result" role="status"></div>`;
+
+    st.holdCrop = r => {
+      stopIntro();
+      shade.classList.add('flying');
+      Object.assign(shade.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
+      blur.style.transform = st.crop ? 'none' : `translate(${-r.x}px,${-r.y}px)`;
+    };
+
+    // Animate the existing desktop, already resident in the selection window.
+    // The outer box clips, the inner transform cancels the aspect change so
+    // text stays proportional. Neither layout nor clip-path changes in flight.
+    function flyTo(r, T, p, duration) {
+      const sx = T.w / r.w, sy = T.h / r.h;
+      const scale = Math.max(sx, sy);
+      const dx = T.x + T.w / 2 - r.x - r.w / 2;
+      const dy = T.y + T.h / 2 - r.y - r.h / 2;
+      const timing = { duration, fill: 'both', easing: 'cubic-bezier(.27,.12,.19,1)' };
+      shade.classList.add('flying');
+      Object.assign(shade.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
+      const move = shade.animate([
+        { transform: 'translate3d(0,0,0) scale(1,1)' },
+        { transform: `translate3d(${dx}px,${dy}px,0) scale(${sx},${sy})` }
+      ], timing);
+      // Sample more densely at the narrow end of the move.
+      const keys = Array.from({ length: 33 }, (_, i) => {
+        const u = i / 32, t = Math.min(sx, sy) < 1 ? 1 - (1 - u) ** 3 : u ** 3;
+        const z = 1 - t + scale * t;
+        const x = z / (1 - t + sx * t), y = z / (1 - t + sy * t);
+        const ox = st.crop ? 0 : r.x, oy = st.crop ? 0 : r.y;
+        return { offset: t, transform: `translate3d(${r.w / 2}px,${r.h / 2}px,0) scale(${x},${y}) translate3d(${-ox - r.w / 2}px,${-oy - r.h / 2}px,0)` };
+      });
+      const crop = blur.animate(keys, timing);
+      // On wide captures the moving edge would uncover the copy icon
+      // after its neighbours. Wait for the edge to clear the controls.
+      const travel = r.x + r.w - T.x - T.w;
+      const delay = revealAt(travel);
+      const reveal = p.animate([{ opacity: 0 }, { opacity: 1 }], {
+        delay: duration * delay, duration: duration * (1.07 - delay), fill: 'both', easing: 'ease-out'
+      });
+      const fade = shade.animate([{ opacity: 1 }, { opacity: 0 }], {
+        delay: duration * .97, duration: duration * .1, fill: 'both', easing: 'ease-in'
+      });
+      return [move, crop, reveal, fade];
+    }
+
+    function retireFlight(R) {
+      if (!R.flight) return;
+      for (const a of R.flight) a.cancel();
+      R.flight = null;
+      shade.classList.remove('flying');
+      Object.assign(shade.style, { opacity: '0', left: '', top: '', width: '', height: '' });
+    }
+
+    st.capOpen = async (pos, mons, r = st.r) => {
+      if (!r || r.w <= 0 || r.h <= 0) return;
+      const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 300;
+      const finish = trace('stroke-in', duration * 1.07);
+      fr.style.visibility = 'hidden'; lab.classList.remove('on'); st.bar(false); mag.classList.remove('on');
+      el.classList.remove('crs', 'soft'); el.classList.add('nohole');
+      stopIntro();
+      const p = plate;
+      cap.appendChild(p);
+      p.className = 'cp stroke';
+      const menu = p.querySelector('.text-menu');
+      menu.hidden = true;
+      menu.innerHTML = capButton('ocr', true) + (st.ai ? capButton('ai', true) : '');
+      p.querySelector('.result').textContent = '';
+      p.querySelector('.act')?.classList.remove('act');
+      const gh = p.querySelector('.slot');
+      gh.classList.remove('edok');
+      gh.style.visibility = '';
+      gh.querySelector('.edth')?.remove();
+      const canvas = gh.querySelector('.pixels');
+      canvas.style.display = '';
       cap.classList.add('on');
       const Wc = p.offsetWidth, Hc = p.offsetHeight;
       const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
@@ -451,59 +546,35 @@
       if (pos === 'bottom') { x = m.x + m.w / 2 - Wc / 2; y = m.y + m.h - Hc - Math.max(16, Math.min(72, m.h * .08)); }
       else if (pos === 'top') { x = m.x + m.w / 2 - Wc / 2; y = m.y + Math.max(12, Math.min(48, m.h * .05)); }
       x = Math.max(m.x + 10, Math.min(m.x + m.w - Wc - 10, x)); y = Math.max(m.y + 10, Math.min(m.y + m.h - Hc - 10, y));
+      const snap = v => Math.round(v * st.dpr) / st.dpr;
+      x = snap(x); y = snap(y);
+      const T = { x: x + gh.offsetLeft, y: y + gh.offsetTop, w: gh.offsetWidth, h: gh.offsetHeight };
+      const radius = parseFloat(getComputedStyle(gh).borderRadius);
       p.style.left = x + 'px'; p.style.top = y + 'px';
       p.classList.toggle('below', y - m.y < 100);
-      const slot = p.querySelector('.slot'), first = p.querySelector(mini ? '[data-a=copy]' : '.ck');
-      const T = { x: x + p.clientLeft + slot.offsetLeft, y: y + p.clientTop + slot.offsetTop, w: slot.offsetWidth, h: slot.offsetHeight };
-      const radius = Math.min(T.h / 2, parseFloat(getComputedStyle(slot).borderRadius));
-      const gap = first.getBoundingClientRect().left - slot.getBoundingClientRect().right;
-      const gh = $e('div', 'ghost cpg', cap);
-      // Reuse the already decoded selection, including its original pixels at high DPI.
-      // Both transforms interpolate with the box, which keeps the crop centred without stretching.
-      gh.appendChild(sharp);
-      if (window.ED) {
-        gh.dataset.a = 'edit';
-        $e('div', 'edp', gh).innerHTML = ED.penIcon();
-      }
-      const R = st._cap = { p, gh, T, radius, fmt, menu: p.querySelector('.text-menu'), pos };
-      // Keep one fixed crop during the flight. Its centre and scale move on
-      // the compositor. The inset narrows it to the thumbnail's aspect ratio
-      // without stretching pixels or relaying out the stage on every tick.
-      const scale = Math.max(T.w / r.w, T.h / r.h);
-      const dx = T.x + T.w / 2 - cx, dy = T.y + T.h / 2 - cy;
-      const delay = duration * revealAt(r.x + r.w - T.x - T.w, gap);
-      const finish = trace(phase, Math.max(duration, delay + duration * .25));
-      const reveal = p.animate([{ opacity: 0 }, { opacity: 1 }], {
-        duration: duration * .25, delay, fill: 'backwards', easing: 'cubic-bezier(.2,.6,.35,1)'
-      });
-      const revealed = reveal.finished.catch(() => {});
-      Object.assign(gh.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
-      sharp.style.transform = `translate(${-r.x}px,${-r.y}px)`;
-      // Sample more densely at the small end of the move, where a pixel
-      // of inset represents a much larger distance on the source texture.
-      const frames = Array.from({ length: 33 }, (_, i) => {
-        const u = i / 32, t = scale < 1 ? 1 - (1 - u) ** 3 : u ** 3;
-        const s = 1 - t + scale * t;
-        const ix = Math.max(0, r.w * scale - T.w) * t / (2 * s);
-        const iy = Math.max(0, r.h * scale - T.h) * t / (2 * s);
-        const round = (c.frameR * (1 - t) + radius * t) / s;
-        return { offset: t, transform: `translate3d(${dx * t}px,${dy * t}px,0) scale(${s})`,
-          clipPath: `inset(${iy}px ${ix}px round ${round}px)` };
-      });
-      const move = gh.animate(frames, { duration, fill: 'both', easing: 'cubic-bezier(.27,.12,.17,1)' });
-      await move.finished.catch(() => {});
-      if (st._cap !== R) return;
-      // Retire the large moving layer and keep the exact hit box for the editor.
-      Object.assign(gh.style, { left: T.x + 'px', top: T.y + 'px', width: T.w + 'px', height: T.h + 'px', borderRadius: radius + 'px' });
-      sharp.style.transform = `translate(${T.w / 2 - cx * scale}px,${T.h / 2 - cy * scale}px) scale(${scale})`;
-      move.cancel();
-      await revealed;
-      if (st._cap === R) {
-        finish();
-        p.classList.add('ready');
-        if (window.ED) gh.classList.add('edok');
-      }
+      // Only a thumbnail persists in the plate. The editor uses the original.
+      const k = Math.max(T.w / r.w, T.h / r.h);
+      const w = T.w / k, h = T.h / k;
+      const px = st.crop ? st.dpr : (blur.naturalWidth || blur.width) / st.W;
+      const py = st.crop ? st.dpr : (blur.naturalHeight || blur.height) / st.H;
+      canvas.width = Math.ceil(T.w * st.dpr); canvas.height = Math.ceil(T.h * st.dpr);
+      // Both ends of this small downsample stay CPU-backed. A GPU canvas
+      // here can upload the entire desktop just to draw a 49 by 34 tile.
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const ox = st.crop ? r.w / 2 : cx, oy = st.crop ? r.h / 2 : cy;
+      ctx.drawImage(blur, (ox - w / 2) * px, (oy - h / 2) * py, w * px, h * py, 0, 0, canvas.width, canvas.height);
+      const R = st._cap = { p, gh, T, radius, menu, pos };
+      if (duration) {
+        R.flight = flyTo(r, T, p, duration);
+        await Promise.allSettled(R.flight.map(a => a.finished));
+        if (st._cap !== R) return;
+        retireFlight(R);
+      } else shade.style.opacity = 0;
+      finish();
+      p.classList.add('ready');
+      if (window.ED) gh.classList.add('edok');
     };
+
     st.capBusy = id => {
       const R = st._cap; if (!R) return;
       R.p.querySelector('.result').textContent = id === 'ocr' || id === 'ai' ? 'Распознаю текст…' : '';
@@ -520,21 +591,26 @@
     };
     st.capClose = async () => {
       const R = st._cap; if (!R) return;
-      st._cap = null;
       clearTimeout(R.timer);
       if (R.p.classList.contains('ready') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        const finish = trace(R.p.classList.contains('mini') ? 'mini-out' : 'focus-out', 190);
+        const finish = trace('stroke-out', 170);
         const dy = R.pos === 'top' ? -9 : 9;
-        await Promise.allSettled([R.p, R.gh].map(e => e.animate([
+        await R.p.animate([
           { opacity: 1, transform: 'translateY(0)' }, { opacity: 0, transform: `translateY(${dy}px)` }
-        ], { duration: 190, easing: 'cubic-bezier(.22,.82,.22,1)', fill: 'forwards' }).finished));
+        ], { duration: 170, easing: 'cubic-bezier(.22,.82,.22,1)', fill: 'forwards' }).finished.catch(() => {});
         finish();
       }
-      if (cap.contains(R.p)) clearCap();
+      if (st._cap === R) clearCap();
     };
     function clearCap() {
       activeTrace?.('interrupted');
-      if (st._cap) clearTimeout(st._cap.timer);
+      if (st._cap) {
+        clearTimeout(st._cap.timer);
+        retireFlight(st._cap);
+        const thumb = st._cap.gh;
+        thumb.querySelector('.edth')?.remove();
+        thumb.querySelector('.pixels').width = 0;
+      }
       st._cap = null;
       for (const a of cap.getAnimations({ subtree: true })) a.cancel();
       if (sharp.parentNode !== hole) {
@@ -650,6 +726,7 @@
 
     st.reset = () => {
       stopIntro();
+      veil.style.clipPath = '';
       labDigits = 0;
       st.r = null; st.adj = false;
       el.classList.add('nohole'); el.classList.remove('crs');
@@ -657,6 +734,8 @@
       lab.classList.remove('on'); mag.classList.remove('on'); st.bar(false); st.hint('');
       st._rad = null; rad.classList.remove('on'); rad.innerHTML = '';
       clearCap(); el.classList.remove('soft');
+      shade.classList.remove('flying');
+      Object.assign(shade.style, { left: '', top: '', width: '', height: '' });
       el.style.opacity = ''; tint.style.opacity = ''; shade.style.clipPath = '';
       shade.style.opacity = ''; shade.style.transform = ''; flash.style.opacity = 0;
       for (const a of el.getAnimations ? el.getAnimations({ subtree: true }) : []) { try { a.cancel(); } catch (e) {} }

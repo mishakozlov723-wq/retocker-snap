@@ -71,7 +71,7 @@ impl R {
 }
 
 impl Frame {
-  fn allocate(v: R, layout: Vec<Mon>) -> Result<Self, String> {
+  pub(crate) fn allocate(v: R, layout: Vec<Mon>) -> Result<Self, String> {
     if v.w <= 0 || v.h <= 0 { return Err("no screen".into()); }
     let bytes = v.w as u64 * v.h as u64 * 4;
     if bytes > isize::MAX as u64 || bytes > (u32::MAX - 54) as u64 {
@@ -113,7 +113,12 @@ impl Frame {
     (self.x, self.y, self.w, self.h) == (v.x, v.y, v.w, v.h) && !layout.is_empty() && self.layout == layout
   }
 
+  #[cfg(test)]
   fn blit(&mut self, src: HDC) -> Result<(), String> {
+    self.blit_area(src, R { x: self.x, y: self.y, w: self.w, h: self.h })
+  }
+
+  fn blit_area(&mut self, src: HDC, area: R) -> Result<(), String> {
     unsafe {
       let dc = CreateCompatibleDC(Some(src));
       if dc.is_invalid() { return Err("CreateCompatibleDC failed".into()); }
@@ -122,7 +127,7 @@ impl Frame {
         let _ = DeleteDC(dc);
         return Err("SelectObject failed".into());
       }
-      let result = BitBlt(dc, 0, 0, self.w, self.h, Some(src), self.x, self.y, SRCCOPY | CAPTUREBLT);
+      let result = BitBlt(dc, area.x-self.x, area.y-self.y, area.w, area.h, Some(src), area.x, area.y, SRCCOPY | CAPTUREBLT);
       SelectObject(dc, old);
       let flushed = GdiFlush().as_bool();
       let _ = DeleteDC(dc);
@@ -132,11 +137,26 @@ impl Frame {
     }
   }
 
-  fn refresh(&mut self) -> Result<(), String> {
+  // DIB sections have DWORD-aligned scanlines and a 32-bit pixel stride.
+  pub(crate) fn words_mut(&mut self) -> &mut [u32] {
+    let p = self.dib.bits.as_ptr().cast::<u32>();
+    assert!(p.is_aligned());
+    unsafe { std::slice::from_raw_parts_mut(p, self.dib.len / 4) }
+  }
+
+  pub(crate) fn bitmap(&self) -> HBITMAP { self.dib.bitmap }
+
+  pub(crate) fn refresh(&mut self) -> Result<(), String> {
+    self.refresh_area(R { x:self.x, y:self.y, w:self.w, h:self.h })
+  }
+
+  pub(crate) fn refresh_area(&mut self, area: R) -> Result<(), String> {
+    let bounds=R { x:self.x, y:self.y, w:self.w, h:self.h };
+    if bounds.intersect(area)!=Some(area) { return Err("display changed".into()); }
     unsafe {
       let src = GetDC(None);
       if src.is_invalid() { return Err("GetDC failed".into()); }
-      let result = self.blit(src);
+      let result = self.blit_area(src, area);
       ReleaseDC(None, src);
       result
     }
@@ -156,7 +176,7 @@ pub fn grab(v: R, layout: &[Mon], previous: Option<Frame>) -> Result<(Frame, Cap
 
 /// Always refresh the pixels, even for an identical desktop geometry. Only
 /// the storage survives a capture. A failed refresh never publishes old data.
-fn capture_with(
+pub(crate) fn capture_with(
   v: R,
   layout: &[Mon],
   previous: Option<Frame>,

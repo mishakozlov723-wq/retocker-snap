@@ -37,7 +37,14 @@ function Cpu($label, $sec = 5) {
   Log "cpu ${label}: $pct% ram $ram MB$flag"
 }
 function Key($vk, $up) { [W]::keybd_event($vk, 0, $(if ($up) { 2 } else { 0 }), [UIntPtr]::Zero) }
-function Vis($t) { $h = [W]::FindWindow([NullString]::Value, $t); if ($h -eq [IntPtr]::Zero) { 'none' } else { [W]::IsWindowVisible($h) } }
+function Vis($t) {
+  if ($t -eq 'Retocker Snap — выделение') {
+    $native = [W]::FindWindow('Retocker.Snap.NativeStage', 'Retocker Snap — DirectComposition')
+    if ($native -ne [IntPtr]::Zero -and [W]::IsWindowVisible($native)) { return $true }
+  }
+  $h = [W]::FindWindow([NullString]::Value, $t)
+  if ($h -eq [IntPtr]::Zero) { 'none' } else { [W]::IsWindowVisible($h) }
+}
 
 $exe = (Resolve-Path "src-tauri/target/release/retocker-snap.exe").Path
 Log "exe: $exe ($((Get-Item $exe).Length) bytes)"
@@ -57,6 +64,9 @@ foreach ($pg in $pages) {
 }
 
 # the overlay: open it, wait for the intro, then select an area from the test hook
+Start-Process $exe -ArgumentList '--test-cfg', 'appear=wave' | Out-Null
+Start-Process $exe -ArgumentList '--test-cfg', 'toolbar=auto' | Out-Null
+Start-Sleep -Milliseconds 400
 Start-Process $exe -ArgumentList '--test-shot', 'area' | Out-Null
 Start-Sleep -Milliseconds 2500
 Log "overlay visible: $(Vis 'Retocker Snap — выделение')"
@@ -193,7 +203,6 @@ if (!$lastImage -or $lastImage.Width -ne 720 -or $lastImage.Height -ne 426) { th
 $lastImage.Dispose()
 if ((Vis 'Retocker Snap — выделение') -eq $true) { throw 'Unexpected overlay on quick capture' }
 Log 'quick: previous area 720x426 copied without overlay'
-Start-Process $exe -ArgumentList '--test-cfg', 'capStyle=focus' | Out-Null
 Start-Process $exe -ArgumentList '--test-cfg', 'capPos=bottom' | Out-Null
 Start-Sleep -Milliseconds 600
 Start-Process $exe -ArgumentList '--test-shot', 'full' | Out-Null
@@ -240,7 +249,11 @@ foreach ($via in 'settled', 'raf') {
 }
 if ($trace -notmatch 'quick frame \d+ size=720x426 ') { throw 'Quick capture did not use an isolated region' }
 if ($trace -match 'grab failed:|overlay did not answer:') { throw 'Capture failed or timed out' }
-foreach ($phase in 'wave', 'mini-in', 'focus-in') {
+if ($trace -match 'renderer=dcomp') {
+  if ($trace -notmatch 'path=shared reuse=1 size=720x426 region=1') { throw 'Native selection did not send the exact crop' }
+} elseif ($trace -notmatch 'native frame=\d+ fallback=') { throw 'No native selection attempt' }
+if ($trace -notmatch 'editor open 640x380') { throw 'Editor did not open on the selected crop' }
+foreach ($phase in 'wave', 'stroke-in', 'stroke-out') {
   if ($trace -notmatch "anim frame=\d+ phase=$phase .*max_ms=") { throw "Missing animation trace for $phase" }
 }
 if ($p.HasExited) { Log "APP EXITED, code $($p.ExitCode)"; exit 1 }

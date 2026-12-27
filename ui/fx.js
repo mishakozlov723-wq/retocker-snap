@@ -592,14 +592,15 @@
     st.capClose = async () => {
       const R = st._cap; if (!R) return;
       clearTimeout(R.timer);
-      if (R.p.classList.contains('ready') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        const finish = trace('stroke-out', 170);
+      const duration = R.p.classList.contains('ready') && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 170 : 0;
+      const finish = trace('stroke-out', duration);
+      if (duration) {
         const dy = R.pos === 'top' ? -9 : 9;
         await R.p.animate([
           { opacity: 1, transform: 'translateY(0)' }, { opacity: 0, transform: `translateY(${dy}px)` }
-        ], { duration: 170, easing: 'cubic-bezier(.22,.82,.22,1)', fill: 'forwards' }).finished.catch(() => {});
-        finish();
+        ], { duration, easing: 'cubic-bezier(.22,.82,.22,1)', fill: 'forwards' }).finished.catch(() => {});
       }
+      finish();
       if (st._cap === R) clearCap();
     };
     function clearCap() {

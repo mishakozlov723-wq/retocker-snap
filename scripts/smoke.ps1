@@ -105,6 +105,7 @@ Start-Sleep -Milliseconds 500
 # the capsule: the selection flows into a pill; the screen must be dimmed right away
 Start-Process $exe -ArgumentList '--test-cfg', 'toolbar=capsule' | Out-Null
 Start-Sleep -Milliseconds 800
+Shot "39a-undimmed"
 Start-Process $exe -ArgumentList '--test-shot', 'area' | Out-Null
 Start-Sleep -Milliseconds 2200
 Shot "39a-dim-idle"
@@ -251,6 +252,24 @@ if ($trace -notmatch 'quick frame \d+ size=720x426 ') { throw 'Quick capture did
 if ($trace -match 'grab failed:|overlay did not answer:') { throw 'Capture failed or timed out' }
 if ($trace -match 'renderer=dcomp') {
   if ($trace -notmatch 'path=shared reuse=1 size=720x426 region=1') { throw 'Native selection did not send the exact crop' }
+  # A visible HWND can still have an opaque desktop above every other visual.
+  # Compare the same settings page before and after the native tint appears.
+  $before = [Drawing.Bitmap]::new((Resolve-Path 'shots/39a-undimmed.png').Path)
+  $after = [Drawing.Bitmap]::new((Resolve-Path 'shots/39a-dim-idle.png').Path)
+  try {
+    $darkened = 0
+    $samples = 0
+    for ($y=20; $y -lt $before.Height-20; $y+=17) {
+      for ($x=20; $x -lt $before.Width-20; $x+=17) {
+        $light = $before.GetPixel($x,$y).GetBrightness()
+        if ($light -lt 0.05) { continue }
+        $samples++
+        if ($after.GetPixel($x,$y).GetBrightness() -lt $light * 0.92) { $darkened++ }
+      }
+    }
+    Log "native dim: $darkened of $samples pixels darkened"
+    if (!$samples -or $darkened -lt $samples * 0.4) { throw 'Native tint is hidden' }
+  } finally { $before.Dispose(); $after.Dispose() }
 } elseif ($trace -notmatch 'native frame=\d+ fallback=') { throw 'No native selection attempt' }
 if ($trace -notmatch 'editor open 640x380') { throw 'Editor did not open on the selected crop' }
 foreach ($phase in 'wave', 'stroke-in', 'stroke-out') {

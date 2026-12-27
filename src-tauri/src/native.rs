@@ -182,10 +182,15 @@ impl Scene {
     s.EndDraw()?;
     painted
   }
+  unsafe fn foreground(&self, v: &IDCompositionVisual) -> Result<()> {
+    // With no reference sibling, FALSE appends at the front of the stack.
+    // Keep the opaque desktop behind the tint, clipping layers and tools.
+    self.root.AddVisual(v, false, None)
+  }
   unsafe fn visual(&self, s: &IDCompositionSurface) -> Result<IDCompositionVisual> {
     let v = self.comp.CreateVisual()?;
     v.SetContent(s)?;
-    self.root.AddVisual(&v, true, None)?;
+    self.foreground(&v)?;
     Ok(v)
   }
   unsafe fn fill(&self, color: u32, w: f32, h: f32) -> Result<IDCompositionVisual> {
@@ -500,7 +505,7 @@ impl Selection {
       let holder = s.comp.CreateVisual()?;
       s.root.RemoveVisual(&v)?;
       holder.AddVisual(&v, true, None)?;
-      s.root.AddVisual(&holder, true, None)?;
+      s.foreground(&holder)?;
       s.clip(&holder)
     };
     let shadow = stroke(0x55000000)?;
@@ -511,7 +516,7 @@ impl Selection {
     s.root.RemoveVisual(&hover_visual)?;
     holder.AddVisual(&hover_visual, true, None)?;
     holder.SetClip(&cut)?;
-    s.root.AddVisual(&holder, true, None)?;
+    s.foreground(&holder)?;
     let hover = s.opacity(&holder, 0.)?;
     let width = if cfg::str_("frame", "solid") == "solid" {
       cfg::num("frameW", 1.5).clamp(0., 15.) as f32 * s.dpi

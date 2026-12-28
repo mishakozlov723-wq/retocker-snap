@@ -85,12 +85,14 @@ pub fn renderer() -> WinResult<Device> {
 static PREPARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static POOL: Mutex<Option<Pool>> = Mutex::new(None);
 
+// Keep capture resources between shots. No desktop frames are read while idle.
+fn burst_expired(idle: Duration) -> bool {
+  idle >= Duration::from_secs(120)
+}
+
 pub fn trim() {
   if let Ok(mut pool) = POOL.try_lock() {
-    if pool
-      .as_ref()
-      .is_some_and(|p| p.idle.elapsed() > Duration::from_secs(15))
-    {
+    if pool.as_ref().is_some_and(|p| burst_expired(p.idle.elapsed())) {
       *pool = None;
     }
   }
@@ -337,6 +339,14 @@ pub fn grab(v: R, layout: &[Mon], old: Option<Frame>) -> Result<(Frame, cap::Cap
 #[cfg(test)]
 mod tests {
   use super::*;
+  #[test]
+  fn capture_pool_survives_short_breaks_and_expires_at_two_minutes() {
+    assert!(!burst_expired(Duration::from_secs(15)));
+    assert!(!burst_expired(Duration::from_millis(119_999)));
+    assert!(burst_expired(Duration::from_secs(120)));
+    assert!(burst_expired(Duration::from_secs(121)));
+  }
+
   #[test]
   fn portrait_outputs_respect_rotation_and_gaps() {
     for (rot, expected) in [

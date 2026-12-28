@@ -517,9 +517,9 @@
       Object.assign(shade.style, { opacity: '0', left: '', top: '', width: '', height: '' });
     }
 
-    st.capOpen = async (pos, mons, r = st.r) => {
+    st.capOpen = async (pos, mons, r = st.r, immediate = false) => {
       if (!r || r.w <= 0 || r.h <= 0) return;
-      const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 300;
+      const duration = immediate || matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 300;
       const finish = trace('stroke-in', duration * 1.07);
       fr.style.visibility = 'hidden'; lab.classList.remove('on'); st.bar(false); mag.classList.remove('on');
       el.classList.remove('crs', 'soft'); el.classList.add('nohole');

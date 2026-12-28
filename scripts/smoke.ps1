@@ -8,6 +8,9 @@ using System; using System.Runtime.InteropServices; using System.Text;
 public static class W {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L; public int T; public int R; public int B; }
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string c, string t);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, UIntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -44,6 +47,29 @@ function Vis($t) {
   }
   $h = [W]::FindWindow([NullString]::Value, $t)
   if ($h -eq [IntPtr]::Zero) { 'none' } else { [W]::IsWindowVisible($h) }
+}
+
+# The native toolbar has its own small input window above the click-through scene.
+# Exercise the thumbnail hit target without sending input to any other application.
+function Open-SnapTestEditor([int]$processId) {
+  $hw = [IntPtr]::Zero
+  while (($hw = [W]::FindWindowEx([IntPtr]::Zero, $hw, 'Retocker.Snap.NativeStage', 'Retocker Snap — DirectComposition')) -ne [IntPtr]::Zero) {
+    $ownerId = [uint32]0
+    [void][W]::GetWindowThreadProcessId($hw, [ref]$ownerId)
+    if ($ownerId -ne $processId -or ![W]::IsWindowVisible($hw)) { continue }
+    $box = [W+RECT]::new()
+    if (![W]::GetWindowRect($hw, [ref]$box)) { continue }
+    $width = $box.R - $box.L
+    $height = $box.B - $box.T
+    if ($width -lt 200 -or $height -lt 40 -or [math]::Abs($width / $height - 218 / 44) -gt 0.1) { continue }
+    $point = [IntPtr](([int]($height / 2) -shl 16) -bor [int]($width * 30 / 218))
+    foreach ($message in 0x0201, 0x0202) {
+      if (![W]::PostMessageW($hw, $message, [UIntPtr]::Zero, $point)) { throw 'Native thumbnail click failed' }
+    }
+    Log 'editor: clicked native thumbnail'
+    return
+  }
+  Start-Process $exe -ArgumentList '--test-ed', 'open' | Out-Null
 }
 
 $exe = (Resolve-Path "src-tauri/target/release/retocker-snap.exe").Path
@@ -133,7 +159,7 @@ Start-Sleep -Milliseconds 2200
 Start-Process $exe -ArgumentList '--test-sel', '300,200,640,380' | Out-Null
 Start-Sleep -Milliseconds 1300
 Shot "40-capsule-before-editor"
-Start-Process $exe -ArgumentList '--test-ed', 'open' | Out-Null
+Open-SnapTestEditor $p.Id
 $t0 = Get-Date
 for ($k = 0; $k -lt 14; $k++) { Shot ("41e-{0:D2}" -f $k) }
 Log "editor open burst: 14 frames in $([math]::Round(((Get-Date) - $t0).TotalMilliseconds)) ms"
@@ -177,7 +203,7 @@ Start-Process $exe -ArgumentList '--test-cfg', 'capSec=0' -Wait
 Start-Sleep -Milliseconds 500
 $logf = Join-Path $env:LOCALAPPDATA "com.retocker.snap\logs\retocker-snap.log"
 function SelectionCount {
-  @(Select-String -Path $logf -Pattern 'renderer=dcomp|ready_ack_ms=').Count
+  @(Select-String -Path $logf -Pattern 'native frame=\d+ renderer=dcomp |ready_ack_ms=').Count
 }
 $burst = 0
 foreach ($gap in 0, 60, 120, 0, 350, 520) {
@@ -225,6 +251,18 @@ Log "capsule full: overlay visible $(Vis 'Retocker Snap — выделение')
 Start-Sleep -Milliseconds 900
 Start-Process $exe -ArgumentList '--test-cfg', 'capPos=place' | Out-Null
 Start-Sleep -Milliseconds 400
+# Also verify the compatibility renderer. Its shared crop transport and JS
+# animation traces are deliberately absent from the normal native flight.
+Start-Process $exe -ArgumentList '--test-cfg', 'nativeStroke=false' -Wait
+foreach ($attempt in 1, 2) {
+  Start-Process $exe -ArgumentList '--test-shot', 'area' | Out-Null
+  Start-Sleep -Milliseconds 1800
+  Start-Process $exe -ArgumentList '--test-sel', '180,116,720,426' -Wait
+  Start-Sleep -Milliseconds 1300
+  Key 0x1B $false; Start-Sleep -Milliseconds 60; Key 0x1B $true
+  Start-Sleep -Milliseconds 900
+}
+Start-Process $exe -ArgumentList '--test-cfg', 'nativeStroke=true' -Wait
 Start-Process $exe -ArgumentList '--test-cfg', 'toolbar=auto' | Out-Null
 Start-Sleep -Milliseconds 500
 
@@ -262,7 +300,11 @@ foreach ($via in 'settled', 'raf') {
 if ($trace -notmatch 'quick frame \d+ size=720x426 ') { throw 'Quick capture did not use an isolated region' }
 if ([regex]::Matches($trace, 'capsule repeat frame=\d+ kind=area ').Count -lt 5 -or $trace -notmatch 'capsule repeat frame=\d+ kind=last ') { throw 'Capsule handoff missing' }
 if ($trace -match 'grab failed:|overlay did not answer:') { throw 'Capture failed or timed out' }
-if ($trace -match 'renderer=dcomp') {
+if ($trace -match 'native frame=\d+ renderer=dcomp ') {
+  if ($trace -match 'native stroke frame=\d+ fallback=') { throw 'Native stroke failed' }
+  if ($trace -notmatch 'native stroke frame=(\d+) flight=[01] full=0 resume=0 submit_us=\d+[^\r\n]*[\s\S]*?native stroke frame=\1 ready_ms=') { throw 'Native capsule did not become ready' }
+  if ($trace -notmatch 'native stroke frame=\d+ flight=0 full=0 resume=1 ') { throw 'Editor did not return to native capsule' }
+  if ($trace -notmatch 'native stroke frame=\d+ flight=[01] full=1 resume=0 ') { throw 'No full-screen native capsule' }
   if ($trace -notmatch 'path=shared reuse=1 size=720x426 region=1') { throw 'Native selection did not send the exact crop' }
   # A visible HWND can still have an opaque desktop above every other visual.
   # Compare the same settings page before and after the native tint appears.

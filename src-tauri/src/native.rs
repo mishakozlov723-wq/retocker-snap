@@ -1,5 +1,5 @@
-//! The selection window owns its input, desktop and animation. Only a
-//! committed crop goes to the capsule. The old overlay remains a fallback.
+//! One native scene owns the frozen desktop, selection and thumbnail flight.
+pub mod stroke;
 use crate::{
   cap::{Frame, R},
   cfg,
@@ -63,6 +63,15 @@ fn color(key: &str, default: u32) -> u32 {
 
 struct Window(HWND);
 unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+  if m == WM_SETCURSOR {
+    let kind = GetWindowLongPtrW(h, GWLP_USERDATA);
+    if kind != 0 {
+      if let Ok(cursor) = LoadCursorW(None, if kind == 1 { IDC_HAND } else { IDC_ARROW }) {
+        SetCursor(Some(cursor));
+        return LRESULT(1);
+      }
+    }
+  }
   DefWindowProcW(h, m, w, l)
 }
 impl Window {
@@ -105,7 +114,7 @@ impl Window {
 }
 impl Drop for Window {
   fn drop(&mut self) {
-    HWND_NOW.store(0, Ordering::Release);
+    let _ = HWND_NOW.compare_exchange(self.0.0 as isize, 0, Ordering::AcqRel, Ordering::Relaxed);
     unsafe {
       let _ = DestroyWindow(self.0);
     }
@@ -479,6 +488,7 @@ impl Lens {
 }
 
 struct Selection {
+  bg: IDCompositionSurface,
   cut: IDCompositionRectangleClip,
   edge: IDCompositionRectangleClip,
   shadow: IDCompositionRectangleClip,
@@ -590,6 +600,7 @@ impl Selection {
       None
     };
     Ok(Self {
+      bg,
       cut,
       edge,
       shadow,
@@ -667,7 +678,7 @@ fn area(a: (i32, i32), b: (i32, i32)) -> R {
 
 pub struct Hold {
   scene: Scene,
-  _selection: Selection,
+  bg: Option<IDCompositionSurface>,
 }
 impl Hold {
   // Stay responsive until the WebView has the crop. Never leave a window
@@ -833,7 +844,7 @@ pub fn select(
         r,
         Hold {
           scene,
-          _selection: drawing,
+          bg: Some(drawing.bg),
         },
       )))
     } else {

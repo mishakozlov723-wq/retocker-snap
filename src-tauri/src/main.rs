@@ -17,7 +17,7 @@ mod upd;
 mod win;
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -39,8 +39,6 @@ static MAIN: AtomicIsize = AtomicIsize::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// the overlay is on screen empty, only to warm up (see `ovl_warm`)
 static WARM: AtomicBool = AtomicBool::new(false);
-// the round menu shows its own result, so its actions skip the corner card
-static NO_CARD: AtomicBool = AtomicBool::new(false);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 // Only this specific, unacknowledged frame may be retried. ACTIVE is already true
 // while the next screenshot is being captured, before SEQ has advanced.
@@ -86,8 +84,8 @@ fn delay() {
 
 fn request_capture(app: &AppHandle, kind: &str) {
   if ACTIVE.swap(true, Ordering::SeqCst) {
-    // Only the overlay knows whether a capsule is up or its editor owns the input.
     let n = SEQ.load(Ordering::SeqCst);
+    if native::stroke::request(n, kind) { return; }
     let _ = app.emit_to("ovl", "next_shot", json!({ "n": n, "kind": kind }));
     return;
   }
@@ -144,8 +142,6 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
   let bounds: Vec<cap::R> = screens.iter().map(|m| cap::R { x: m.x - fx, y: m.y - fy, w:m.w, h:m.h }).collect();
   let mons: Vec<Value> = screens.into_iter().map(|m| json!({ "x": m.x - fx, "y": m.y - fy, "w": m.w, "h": m.h, "p": m.primary })).collect();
   let (cx, cy) = win::cursor();
-  let ov = h(&OVL);
-  win::fit_selection(ov, RECT { left: fx, top: fy, right: fx + fw, bottom: fy + fh });
   let last = LAST.lock().unwrap_or_else(|e| e.into_inner()).map(|r| cap::R {x:r.x-fx, y:r.y-fy, ..r});
   let mut hold = None;
   let mut selected = None;
@@ -162,11 +158,36 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
   } else if mode == "full" && cfg::str_("toolbar","capsule")=="capsule" {
     selected = bounds.iter().copied().find(|r| cx-fx>=r.x && cx-fx<r.x+r.w && cy-fy>=r.y && cy-fy<r.y+r.h);
   }
-  let started = if selected.is_some() { std::time::Instant::now() } else { started };
   *cap::FRAME.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, frame));
+  let mut editor = false;
+  let mut acted = false;
+  if let Some(r) = selected.filter(|_| use_gpu && cfg::bool_("nativeStroke", true)) {
+    use native::stroke::End;
+    match native::stroke::show(app, n, r, &bounds, &mut hold, &mut acted, None) {
+      Ok(End::Close) => {
+        drop(hold);
+        ACTIVE.store(false, Ordering::SeqCst);
+        return;
+      }
+      Ok(End::Repeat(kind)) => {
+        drop(hold);
+        repeat_capture(app.clone(), n, kind);
+        return;
+      }
+      Ok(End::Edit) => {
+        editor = true;
+        win::remember_front();
+      }
+      Err(e) => logx::log(&format!("native stroke frame={n} fallback={:08x}", e.code().0)),
+    }
+  }
+  let started = if selected.is_some() { std::time::Instant::now() } else { started };
+  win::fit_selection(h(&OVL), RECT { left: fx, top: fy, right: fx + fw, bottom: fy + fh });
   pixels::region(n,selected);
   let mut payload = json!({ "n": n, "w": fw, "h": fh, "wins": wins, "mons": mons, "cur": [cx - fx, cy - fy], "mode": mode, "last": last, "cfg": cfg::all() });
   if let Some(r) = selected { payload["region"] = json!(r); }
+  if editor { payload["nativeEditor"] = json!(true); }
+  if acted { payload["cfg"]["capAct"] = json!("none"); }
   if let (Some(p), Some(x)) = (payload.as_object_mut(), extra.as_object()) {
     for (k, v) in x {
       p.insert(k.clone(), v.clone());
@@ -326,7 +347,7 @@ fn quick(app: &AppHandle, kind: &str) {
     let t0 = std::time::Instant::now();
     if let Some((w, hh, bgra)) = cap::crop(&frame, cap::R { x: 0, y: 0, ..area }) {
       drop(frame);
-      let _ = finish_action(&a, &action, Snapshot { n, w, hh, bgra, screen: area, t0 });
+      let _ = finish_action(&a, &action, Snapshot { n, w, hh, bgra, screen: area, t0 }, true);
     }
   });
 }
@@ -341,7 +362,7 @@ fn hide_card() {
 }
 
 fn show_card(app: &AppHandle, v: &Value) {
-  if NO_CARD.swap(false, Ordering::SeqCst) || !cfg::bool_("cardOn", true) {
+  if !cfg::bool_("cardOn", true) {
     return;
   }
   let Some(w) = app.get_webview_window("card") else { return };
@@ -442,7 +463,7 @@ fn read_text(w: u32, hh: u32, bgra: &[u8], ai: bool) -> Result<String, String> {
 }
 
 /// crop, then copy / save / read the text; the corner card shows the result
-fn do_action(app: &AppHandle, r: cap::R, action: &str) -> Result<Value, String> {
+fn do_action(app: &AppHandle, r: cap::R, action: &str, card: bool) -> Result<Value, String> {
   let t0 = std::time::Instant::now();
   let shot = {
     let g = cap::FRAME.lock().unwrap_or_else(|e| e.into_inner());
@@ -451,7 +472,7 @@ fn do_action(app: &AppHandle, r: cap::R, action: &str) -> Result<Value, String> 
     let screen = cap::R { x: r.x + f.x, y: r.y + f.y, w: r.w, h: r.h };
     Snapshot { n: *n, w, hh, bgra: b, screen, t0 }
   };
-  finish_action(app, action, shot)
+  finish_action(app, action, shot, card)
 }
 
 struct Snapshot {
@@ -463,7 +484,7 @@ struct Snapshot {
   t0: std::time::Instant,
 }
 
-fn finish_action(app: &AppHandle, action: &str, shot: Snapshot) -> Result<Value, String> {
+fn finish_action(app: &AppHandle, action: &str, shot: Snapshot, card: bool) -> Result<Value, String> {
   let Snapshot { n, w, hh, bgra, screen, t0 } = shot;
   *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(screen);
   let png = cap::encode(w, hh, &bgra, "png", 0)?;
@@ -485,7 +506,7 @@ fn finish_action(app: &AppHandle, action: &str, shot: Snapshot) -> Result<Value,
     }
     "ocr" | "ai" => {
       out["busy"] = json!(true);
-      show_card(app, &out);
+      if card { show_card(app, &out); }
       out["busy"] = json!(false);
       match read_text(w, hh, &bgra, ai) {
         Ok(t) => {
@@ -513,7 +534,7 @@ fn finish_action(app: &AppHandle, action: &str, shot: Snapshot) -> Result<Value,
   }
   out["ms"] = json!(t0.elapsed().as_millis() as u64);
   logx::log(&format!("{action} {w}x{hh} in {} ms{}", t0.elapsed().as_millis(), out["error"].as_str().map(|e| format!(" — {e}")).unwrap_or_default()));
-  show_card(app, &out);
+  if card { show_card(app, &out); }
   let _ = app.emit_to("main", "hist", &out);
   Ok(out)
 }
@@ -577,19 +598,24 @@ fn ovl_hide(app: AppHandle, n: u64, next: Option<String>) {
   let next = next.filter(|k| matches!(k.as_str(), "area" | "full" | "window" | "last" | "text"));
   hide_overlay(next.is_some());
   if let Some(kind) = next {
-    std::thread::spawn(move || {
-      // Wait for the hide to reach the compositor before reading desktop pixels.
-      // No exit animation or timer on this path.
-      let start = std::time::Instant::now();
-      unsafe { let _ = windows::Win32::Graphics::Dwm::DwmFlush(); }
-      logx::log(&format!("capsule repeat frame={n} kind={kind} flush_us={}", start.elapsed().as_micros()));
-      capture_claimed(&app, &kind);
-    });
+    repeat_capture(app, n, kind);
   }
+}
+
+fn repeat_capture(app: AppHandle, n: u64, kind: String) {
+  std::thread::spawn(move || {
+    // Wait for the hide to reach the compositor before reading desktop pixels.
+    // No exit animation or timer on this path.
+    let start = std::time::Instant::now();
+    unsafe { let _ = windows::Win32::Graphics::Dwm::DwmFlush(); }
+    logx::log(&format!("capsule repeat frame={n} kind={kind} flush_us={}", start.elapsed().as_micros()));
+    capture_claimed(&app, &kind);
+  });
 }
 
 fn hide_overlay(keep_active: bool) {
   PENDING.store(0, Ordering::SeqCst);
+  EDITED.lock().unwrap_or_else(|e| e.into_inner()).take();
   *PASS.lock().unwrap_or_else(|e| e.into_inner()) = None;
   hook::set_cap_esc(false);
   let ov = h(&OVL);
@@ -607,9 +633,8 @@ fn hide_overlay(keep_active: bool) {
 
 #[tauri::command]
 async fn shot_do(app: AppHandle, r: Rect, action: String, card: Option<bool>) -> Result<Value, String> {
-  NO_CARD.store(card == Some(false), Ordering::SeqCst);
   let r = cap::R { x: r.x.round() as i32, y: r.y.round() as i32, w: r.w.round() as i32, h: r.h.round() as i32 };
-  tauri::async_runtime::spawn_blocking(move || do_action(&app, r, &action)).await.map_err(|e| e.to_string())?
+  tauri::async_runtime::spawn_blocking(move || do_action(&app, r, &action, card != Some(false))).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -693,42 +718,106 @@ async fn hist_copy(id: String) -> Result<(), String> {
   .map_err(|e| e.to_string())?
 }
 
-// the editor hands back the edited picture as PNG (base64): copy it or save it
+// Keep the editor's last successful output for the lifetime of this shot.
+// The native plate reuses the already decoded image for both the tile and
+// later copy/save clicks. No second PNG round trip through the browser.
+struct Edited {
+  w: u32,
+  hh: u32,
+  bgra: Vec<u8>,
+  png: Vec<u8>,
+}
+static EDITED: Mutex<Option<(u64, Arc<Edited>)>> = Mutex::new(None);
+
+fn edited(n: u64) -> Option<Arc<Edited>> {
+  EDITED.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+    .filter(|(id, _)| *id == n).map(|(_, image)| image.clone())
+}
+
+impl Edited {
+  fn put(&self, app: &AppHandle, action: &str, hist: bool) -> Result<Value, String> {
+    let (w, hh, b, bytes) = (self.w, self.hh, &self.bgra, &self.png);
+    let mut out = json!({ "w": w, "h": hh, "action": action });
+    let owner = h(&MAIN);
+    if action == "save" {
+      let path = save_file(w, hh, b, bytes)?;
+      out["path"] = json!(path.display().to_string());
+      if cfg::bool_("saveAlsoCopy", true) { clip::set_image(owner, w, hh, b, bytes); }
+    } else if !clip::set_image(owner, w, hh, b, bytes) {
+      return Err("Буфер обмена занят".into());
+    }
+    if hist && cfg::bool_("histOn", true) {
+      let th = cap::thumb(w, hh, b, 720);
+      if hist::add(w, hh, bytes, &th).is_some() { let _ = app.emit_to("main", "hist", 0); }
+    }
+    logx::log(&format!("editor {action} {w}x{hh}"));
+    Ok(out)
+  }
+}
+
 #[tauri::command]
-async fn ed_put(app: AppHandle, png: String, action: String, hist: Option<bool>) -> Result<Value, String> {
+async fn ed_put(app: AppHandle, png: String, action: String, hist: Option<bool>, frame: Option<u64>) -> Result<Value, String> {
   tauri::async_runtime::spawn_blocking(move || {
     use base64::Engine;
     let raw = png.trim();
     let raw = raw.strip_prefix("data:image/png;base64,").unwrap_or(raw);
-    let bytes = base64::engine::general_purpose::STANDARD.decode(raw).map_err(|e| format!("Картинка повреждена: {e}"))?;
-    let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(|e| e.to_string())?.to_rgba8();
+    let png = base64::engine::general_purpose::STANDARD.decode(raw).map_err(|e| format!("Картинка повреждена: {e}"))?;
+    let img = image::load_from_memory_with_format(&png, image::ImageFormat::Png).map_err(|e| e.to_string())?.to_rgba8();
     let (w, hh) = img.dimensions();
-    let mut b = img.into_raw();
-    for p in b.chunks_exact_mut(4) {
-      p.swap(0, 2);
-    }
-    let mut out = json!({ "w": w, "h": hh, "action": action });
-    let owner = h(&MAIN);
-    if action == "save" {
-      let path = save_file(w, hh, &b, &bytes)?;
-      out["path"] = json!(path.display().to_string());
-      if cfg::bool_("saveAlsoCopy", true) {
-        clip::set_image(owner, w, hh, &b, &bytes);
-      }
-    } else if !clip::set_image(owner, w, hh, &b, &bytes) {
-      return Err("Буфер обмена занят".into());
-    }
-    if hist.unwrap_or(false) && cfg::bool_("histOn", true) {
-      let th = cap::thumb(w, hh, &b, 720);
-      if hist::add(w, hh, &bytes, &th).is_some() {
-        let _ = app.emit_to("main", "hist", 0);
+    let mut bgra = img.into_raw();
+    for p in bgra.chunks_exact_mut(4) { p.swap(0, 2); }
+    let edit = Edited { w, hh, bgra, png };
+    let out = edit.put(&app, &action, hist.unwrap_or(false))?;
+    if let Some(id) = frame {
+      let mut last = EDITED.lock().unwrap_or_else(|e| e.into_inner());
+      if id == SEQ.load(Ordering::SeqCst) && ACTIVE.load(Ordering::SeqCst) {
+        *last = Some((id, Arc::new(edit)));
       }
     }
-    logx::log(&format!("editor {} {}x{}", out["action"].as_str().unwrap_or("?"), w, hh));
     Ok(out)
-  })
-  .await
-  .map_err(|e| e.to_string())?
+  }).await.map_err(|e| e.to_string())?
+}
+
+// The page keeps the editor session while hidden, so reopening is instant.
+// Only the native input window and the already composed thumbnail are visible.
+#[tauri::command]
+async fn stroke_after_edit(app: AppHandle, n: u64, r: Rect, changed: bool, copied: bool) -> Result<String, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    use native::stroke::End;
+    let ov = h(&OVL);
+    if n != SEQ.load(Ordering::SeqCst) || !ACTIVE.load(Ordering::SeqCst) || !visible(ov) {
+      return Err("inactive editor".to_owned());
+    }
+    if changed && edited(n).is_none() { return Err("missing edited image".to_owned()); }
+    let r = cap::R { x: r.x.round() as i32, y: r.y.round() as i32, w: r.w.round() as i32, h: r.h.round() as i32 };
+    let (fx, fy) = cap::frame_origin();
+    let bounds: Vec<_> = cap::monitors().into_iter()
+      .map(|m| cap::R { x: m.x - fx, y: m.y - fy, w: m.w, h: m.h }).collect();
+    let note = if !changed { "" } else if copied { "changes" } else { "written" };
+    let mut stage = None;
+    let mut acted = false;
+    let result = native::stroke::show(&app, n, r, &bounds, &mut stage, &mut acted, Some(note));
+    match result {
+      Ok(End::Close) => {
+        drop(stage);
+        hide_overlay(false);
+        Ok("closed".into())
+      }
+      Ok(End::Repeat(kind)) => {
+        drop(stage);
+        hide_overlay(true);
+        repeat_capture(app, n, kind);
+        Ok("closed".into())
+      }
+      other => {
+        ALIVE.store(now_ms(), Ordering::SeqCst);
+        win::set_clickthrough(ov, false);
+        unsafe { let _ = ShowWindow(ov, SW_SHOWNOACTIVATE); }
+        win::keep_on_top(ov);
+        other.map(|_| "edit".into()).map_err(|e| e.to_string())
+      }
+    }
+  }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1043,7 +1132,7 @@ fn run_app(ctx: tauri::Context<tauri::Wry>, autostarted: bool) {
     .invoke_handler(tauri::generate_handler![
       ovl_ready, pixels::ovl_pixels, ovl_hide, ovl_alive, ovl_pass, ovl_focus, shot_do, card_hide, cfg_get, cfg_set, hk_record, set_paused, snap_now, hist_list, hist_del, hist_clear, hist_copy,
       hist_text, hist_save, hist_open, hist_edit, copy_text, open_path, open_save_dir, default_save_dir, name_preview, groq_test, show_settings, quit,
-      app_info, upd_check, upd_install, autostart, open_url, open_logs, log, win_ctl, ed_put
+      app_info, upd_check, upd_install, autostart, open_url, open_logs, log, win_ctl, ed_put, stroke_after_edit
     ])
     .setup(move |app| {
       let hnd = app.handle().clone();
@@ -1052,7 +1141,7 @@ fn run_app(ctx: tauri::Context<tauri::Wry>, autostarted: bool) {
         std::thread::spawn(|| sys::print_screen_snipping(false));
       }
       logx::log(&format!("start v{} autostart={autostarted} updated={}", app.package_info().version, UPDATED.get().map(|s| s.as_str()).unwrap_or("")));
-      if cfg::bool_("nativeSelection", true) { std::thread::spawn(desktop::warm_renderer); }
+      if cfg::bool_("nativeSelection", true) { std::thread::spawn(|| { desktop::warm_renderer(); native::stroke::warm(); }); }
       let v = cap::virtual_screen();
 
       // the overlay: the frozen screen over every monitor, created once and kept hidden so it opens instantly
@@ -1077,7 +1166,7 @@ fn run_app(ctx: tauri::Context<tauri::Wry>, autostarted: bool) {
         OVL.store(hw.0 as isize, Ordering::SeqCst);
         win::prepare_selection(hw);
         win::place(hw, RECT { left: v.x, top: v.y, right: v.x + v.w, bottom: v.y + v.h });
-        ovl_warm(hnd.clone());
+        if !native::supported("area") { ovl_warm(hnd.clone()); }
       }
 
       // the corner card after a snapshot
@@ -1169,7 +1258,9 @@ fn run_app(ctx: tauri::Context<tauri::Wry>, autostarted: bool) {
       hook::start(move |e| match e {
         hook::Ev::Hk(id) => match id.as_str() {
           "cap_esc" => {
-            let _ = hh.emit_to("ovl", "cap_esc", 0);
+            if !native::stroke::request(SEQ.load(Ordering::SeqCst), "esc") {
+              let _ = hh.emit_to("ovl", "cap_esc", 0);
+            }
           }
           k => request_capture(&hh, k),
         },

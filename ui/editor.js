@@ -1035,7 +1035,7 @@
     try {
       const c = compose(), data = await png(c);
       const hist = E.ops.length > 0 && E.histVer !== E.ver;
-      await RS.invoke('ed_put', { png: data, action: a, hist });
+      await RS.invoke('ed_put', { png: data, action: a, hist, frame: E.ops.length ? E.o.nativeFrame : null });
       if (hist) E.histVer = E.ver;
       if (E.ops.length) last = { png: data, w: c.width, h: c.height };
       if (a === 'copy') E.copied = E.ver; else E.saved = true;

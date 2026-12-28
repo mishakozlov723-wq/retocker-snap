@@ -21,7 +21,7 @@
     state = 'off'; busy = false; D = null;
     clearTimeout(radT); clearTimeout(capT); clearFrame();
   });
-  setInterval(() => { if (state !== 'off') RS.invoke('ovl_alive').catch(() => {}); }, 1000);
+  setInterval(() => { if (state !== 'off' && state !== 'native') RS.invoke('ovl_alive').catch(() => {}); }, 1000);
   // Esc while the capsule is up and the keyboard is back in the app (caught by the keyboard hook)
   RS.listen('cap_esc', () => { if (state === 'capsule') capEnd('key Escape'); });
   RS.listen('next_shot', ({ payload: { n, kind } }) => {
@@ -138,6 +138,18 @@
       const box = d.region;
       r = { x: sc(box.x), y: sc(box.y), w: sc(box.w), h: sc(box.h) };
       state = 'handoff'; busy = true;
+      if (d.nativeEditor) {
+        // The native plate is still on screen. Resume at the exact same thumbnail.
+        // No second flight, copy, history entry or automatic save.
+        st.shadeOff();
+        await st.capOpen(c.capPos || 'place', monsCss(), r, true);
+        if (D !== d || state !== 'handoff') return;
+        root.classList.add('ready');
+        await RS.invoke('ovl_ready', { n: d.n });
+        if (D !== d || state !== 'handoff') return;
+        state = 'capsule'; busy = false; capHov = false;
+        return openEd();
+      }
       st.holdCrop(r);
       root.classList.add('ready');
       await RS.invoke('ovl_ready', { n: d.n });
@@ -299,9 +311,29 @@
     await RS.invoke('ovl_focus', { on: true }).catch(() => {});
     let res = null;
     const px = st.crop ? { ...rpx(), x: 0, y: 0 } : rpx();
-    try { res = await ED.open({ url: st.url, surface: st.surface, r, px, T: R.T, mons: monsCss(), cfg: C(), dpr, thumb: R.gh, thumbRadius: R.radius }); }
+    try { res = await ED.open({ url: st.url, surface: st.surface, r, px, T: R.T, mons: monsCss(), cfg: C(), dpr, thumb: R.gh, thumbRadius: R.radius, nativeFrame: D?.nativeEditor ? D.n : null }); }
     catch (e) { RS.log('editor ' + e); }
     if (state !== 'editor' || st._cap !== R) return;
+    if (D?.nativeEditor) {
+      const d = D;
+      state = 'native'; busy = true;
+      try {
+        const result = await RS.invoke('stroke_after_edit', {
+          n: d.n, r: rpx(), changed: !!res?.changed, copied: !!res?.copied
+        });
+        if (D !== d || state !== 'native') return;
+        if (result === 'edit') {
+          state = 'capsule'; busy = false;
+          return openEd();
+        }
+        state = 'off'; D = null; ED.reset(); clearFrame();
+        return;
+      } catch (e) {
+        if (D !== d) return;
+        RS.log('native resume ' + e);
+        d.nativeEditor = false; busy = false;
+      }
+    }
     state = 'capsule';
     capPass(true);
     RS.invoke('ovl_focus', { on: false }).catch(() => {});
@@ -425,7 +457,7 @@
   addEventListener('contextmenu', e => e.preventDefault());
 
   addEventListener('keydown', e => {
-    if (state === 'off' || state === 'editor') return;
+    if (state === 'off' || state === 'native' || state === 'editor') return;
     const k = e.key;
     // a hung close must never leave the dark screen behind
     if (state === 'closing') { if (k === 'Escape') close(); return; }

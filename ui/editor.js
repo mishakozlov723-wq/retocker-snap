@@ -194,16 +194,25 @@
     E.bar.style.left = (l.cx - E.barW / 2) + 'px'; E.bar.style.top = l.by + 'px';
   }
   // the picture covers a moving box (the same way the capsule thumbnail does)
-  function cover(el, bw, bh, A) {
+  function cover(el, bw, bh, A, kx = 1, ky = 1) {
     const s = Math.max(bw / A.w, bh / A.h);
-    el.style.transform = `translate(${(bw - A.w * s) / 2 - A.x * s}px,${(bh - A.h * s) / 2 - A.y * s}px) scale(${s})`;
+    const x = ((bw - A.w * s) / 2 - A.x * s) / kx, y = ((bh - A.h * s) / 2 - A.y * s) / ky;
+    el.style.transform = `translate(${x}px,${y}px) scale(${s / kx},${s / ky})`;
   }
-  function morph(gh, A, B, ra, rb, sp, fit) {
+  function morph(gh, A, B, ra, rb, sp, image, source) {
+    // Keep the large shadow and image textures at a constant size. Only the
+    // transparent clip changes radius. Compensate for the two scale factors
+    // so the image still uses the original centre-cover crop at every instant.
+    const W = Math.max(A.w, B.w, 1), H = Math.max(A.h, B.h, 1);
+    gh.style.width = W + 'px'; gh.style.height = H + 'px';
+    const clip = $e('div', 'edclip', gh);
+    clip.appendChild(image);
     const set = p => {
       const x = L(A.x, B.x, p), y = L(A.y, B.y, p), w = Math.max(1, L(A.w, B.w, p)), h = Math.max(1, L(A.h, B.h, p));
-      gh.style.left = x + 'px'; gh.style.top = y + 'px'; gh.style.width = w + 'px'; gh.style.height = h + 'px';
-      gh.style.borderRadius = Math.max(0, L(ra, rb, cl(p, 0, 1))) + 'px';
-      fit(w, h);
+      const kx = w / W, ky = h / H, r = Math.max(0, L(ra, rb, cl(p, 0, 1)));
+      gh.style.transform = `translate3d(${x}px,${y}px,0) scale(${kx},${ky})`;
+      clip.style.borderRadius = `${r / kx}px / ${r / ky}px`;
+      cover(image, w, h, source, kx, ky);
     };
     set(0);
     return transition(E.closing ? 'close' : 'open', sp, set);
@@ -312,7 +321,7 @@
     gh.style.visibility = '';
     RS.anim(bg, { opacity: 1 }, { duration: .3, ease: [.3, 0, .2, 1] });
     s.stage = 'open';
-    await morph(gh, o.T, E.lay, o.thumbRadius ?? THUMB_R, RAD, SP_OPEN, (w, h) => cover(gi, w, h, PA));
+    await morph(gh, o.T, E.lay, o.thumbRadius ?? THUMB_R, RAD, SP_OPEN, gi, PA);
     if (E !== s) return;
     s.stage = 'decode';
     await load;
@@ -1268,13 +1277,11 @@
     const A = { x: 0, y: 0, w: c.width, h: c.height };
     const gh = $e('div', 'edgh', E.root); gh.appendChild(c);
     c.style.width = c.width + 'px'; c.style.height = c.height + 'px';
-    cover(c, E.lay.w, E.lay.h, A);
-    gh.style.left = E.lay.x + 'px'; gh.style.top = E.lay.y + 'px'; gh.style.width = E.lay.w + 'px'; gh.style.height = E.lay.h + 'px';
     E.view.classList.remove('on');
     if (edited) { E.ann.width = 0; E.base.width = 0; }
     fadeOut(E.opt); fadeOut(E.bar); RS.anim(E.toast, { opacity: 0 }, { duration: .12 });
     RS.anim(E.bg, { opacity: 0 }, { duration: .34, ease: [.3, 0, .2, 1] });
-    await morph(gh, E.lay, o.T, RAD, o.thumbRadius ?? THUMB_R, SP_CLOSE, (w, h) => cover(c, w, h, A));
+    await morph(gh, E.lay, o.T, RAD, o.thumbRadius ?? THUMB_R, SP_CLOSE, c, A);
     if (E !== s) return;
     // the capsule thumbnail shows the edited picture from now on
     if (edited && o.thumb) {

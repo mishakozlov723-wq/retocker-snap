@@ -35,6 +35,18 @@ pub fn region(n:u64,r:Option<cap::R>) {
   *REGION.lock().unwrap_or_else(|e|e.into_inner())=r.map(|r|(n,r));
 }
 
+// The editor already owns its canvas. Under memory pressure the acknowledged
+// mapping can go immediately instead of waiting for the normal idle timeout.
+pub fn release_editor(app: &tauri::AppHandle, released: u64) {
+  let _ = app.run_on_main_thread(move || CACHE.with(|cache| {
+    let mut slot = cache.borrow_mut();
+    if slot.as_ref().is_some_and(|m| m.shot == released) {
+      slot.take();
+      EXPIRES.store(0, Ordering::SeqCst);
+    }
+  }));
+}
+
 pub fn trim_idle(app: &tauri::AppHandle) {
   let deadline = EXPIRES.load(Ordering::Relaxed);
   if deadline != 0 && crate::now_ms() >= deadline && EXPIRES.compare_exchange(deadline, 0, Ordering::SeqCst, Ordering::Relaxed).is_ok() {

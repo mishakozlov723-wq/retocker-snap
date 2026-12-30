@@ -100,13 +100,23 @@
   }
   async function start(d) {
     D = d; busy = false; state = 'off';
+    d.started = performance.now();
     clearTimeout(radT); clearTimeout(capT);
     if (window.ED) { ED.abort(); ED.reset(); }
     const c = { ...RS.DEF, ...(d.cfg || {}) };
-    dpr = window.devicePixelRatio || 1;
-    const W = innerWidth, H = innerHeight;
     st.ai = !!(c.groqKey || '').trim();
     clearFrame();
+    const vp = d.editorViewport;
+    if (vp) {
+      // SetWindowPos is asynchronous. Let the new monitor's DPI settle before
+      // converting the capture, history card and toolbar to CSS coordinates.
+      const matches = () => Math.abs(innerWidth * devicePixelRatio - vp.w) <= 2 && Math.abs(innerHeight * devicePixelRatio - vp.h) <= 2;
+      while (D === d && !matches() && performance.now() - d.started < 120) await wait(8);
+      if (D !== d) return;
+      if (!matches()) RS.log(`editor frame=${d.n} resize_pending=1`);
+    }
+    dpr = window.devicePixelRatio || 1;
+    const W = vp ? vp.w / dpr : innerWidth, H = vp ? vp.h / dpr : innerHeight;
     const t0 = performance.now();
     const shared = await sharedFrame(d, W, H, d.mode === 'text' ? null : c);
     if (D !== d) return;
@@ -119,8 +129,23 @@
       const blob = await response.blob();
       if (D !== d) return;
       received = performance.now();
-      frameUrl = URL.createObjectURL(blob);
-      await st.frame(frameUrl, W, H, dpr);
+      if (vp && d.region) {
+        // The compatibility BMP contains the entire desktop. Give the editor
+        // exactly the same origin and pixels as the shared-buffer path.
+        const { x, y, w, h } = d.region;
+        const bmp = await createImageBitmap(blob, x, y, w, h);
+        const tmp = document.createElement('canvas');
+        try {
+          if (D !== d) return;
+          tmp.width = w; tmp.height = h;
+          const ctx = tmp.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(bmp, 0, 0);
+          st.pixels(ctx.getImageData(0, 0, w, h).data.buffer, w, h, W, H, dpr, c, d.region);
+        } finally { bmp.close(); tmp.width = 0; }
+      } else {
+        frameUrl = URL.createObjectURL(blob);
+        await st.frame(frameUrl, W, H, dpr);
+      }
       if (D !== d) return;
     }
     const dt = Math.round(performance.now() - t0);
@@ -136,7 +161,7 @@
       // The Win32 selection is still visible. Stage only the exact crop
       // before releasing it. Never replay the entrance or flash a full frame.
       const box = d.region;
-      r = { x: sc(box.x), y: sc(box.y), w: sc(box.w), h: sc(box.h) };
+      r = { x: sc(box.x - (vp?.x || 0)), y: sc(box.y - (vp?.y || 0)), w: sc(box.w), h: sc(box.h) };
       state = 'handoff'; busy = true;
       if (d.nativeEditor) {
         // The native plate is still on screen. Resume at the exact same thumbnail.
@@ -207,7 +232,9 @@
     let x = Math.max(0, q.x), y = Math.max(0, q.y);
     return { x, y, w: Math.max(0, Math.min(W, q.x + q.w) - x), h: Math.max(0, Math.min(H, q.y + q.h) - y) };
   }
-  const monsCss = () => (D && D.mons || []).map(m => ({ x: sc(m.x), y: sc(m.y), w: sc(m.w), h: sc(m.h) }));
+  const monsCss = () => D?.editorViewport
+    ? [{ x: 0, y: 0, w: sc(D.editorViewport.w), h: sc(D.editorViewport.h) }]
+    : (D?.mons || []).map(m => ({ x: sc(m.x), y: sc(m.y), w: sc(m.w), h: sc(m.h) }));
   // a window that fills its monitor is not lit up: the whole screen stays dimmed
   const big = q => monsCss().some(m => q.w * q.h >= m.w * m.h * .9 && q.x < m.x + m.w && q.x + q.w > m.x && q.y < m.y + m.h && q.y + q.h > m.y);
   function idleMove() {
@@ -245,7 +272,7 @@
           : { l: x.left, t: x.top, r: x.right, b: x.bottom };
       }
       const m = 10;
-      q = b ? { x: (b.l - m) * dpr, y: (b.t - m) * dpr, w: (b.r - b.l + 2 * m) * dpr, h: (b.b - b.t + 2 * m) * dpr } : { x: -1000, y: -1000, w: 0, h: 0 };
+      q = b ? { x: (b.l - m) * dpr + (D?.editorViewport?.x || 0), y: (b.t - m) * dpr + (D?.editorViewport?.y || 0), w: (b.r - b.l + 2 * m) * dpr, h: (b.b - b.t + 2 * m) * dpr } : { x: -1000, y: -1000, w: 0, h: 0 };
     }
     return RS.invoke('ovl_pass', { r: q }).catch(() => {});
   }
@@ -306,14 +333,22 @@
     const R = st._cap;
     if (state !== 'capsule' || busy || !r || !R || !window.ED) return;
     state = 'editor'; clearTimeout(capT);
-    // the editor needs the whole screen and the keyboard
-    await capPass(false);
-    await RS.invoke('ovl_focus', { on: true }).catch(() => {});
+    const frame = D, started = D.nativeEditor && D.started != null ? D.started : performance.now();
+    D.started = null;
+    // The fallback overlay can still span several monitors. Only intercept
+    // clicks on the monitor that actually displays the editor.
+    const mons = monsCss(), m = ED.monitor({ r, mons });
+    const pass = !D.editorViewport && mons.length > 1 ? { x: P(m.x), y: P(m.y), w: P(m.w), h: P(m.h) } : null;
+    RS.invoke('ovl_pass', { r: pass }).catch(() => {});
+    RS.invoke('ovl_focus', { on: true }).catch(() => {});
     let res = null;
     const px = st.crop ? { ...rpx(), x: 0, y: 0 } : rpx();
-    try { res = await ED.open({ url: st.url, surface: st.surface, r, px, T: R.T, mons: monsCss(), cfg: C(), dpr, thumb: R.gh, thumbRadius: R.radius, nativeFrame: D?.nativeEditor ? D.n : null }); }
-    catch (e) { RS.log('editor ' + e); }
-    if (state !== 'editor' || st._cap !== R) return;
+    const backdrop = { x: sc(D.editorViewport?.x || 0), y: sc(D.editorViewport?.y || 0), w: sc(D.w), h: sc(D.h) };
+    try {
+      res = await ED.open({ url: st.url, surface: st.surface, r, px, T: R.T, mons, cfg: C(), dpr,
+        thumb: R.gh, thumbRadius: R.radius, nativeFrame: D.nativeEditor ? D.n : null, frame: D.n, released, started, backdrop });
+    } catch (e) { RS.log('editor ' + e); }
+    if (D !== frame || state !== 'editor' || st._cap !== R) return;
     if (D?.nativeEditor) {
       const d = D;
       state = 'native'; busy = true;
@@ -350,22 +385,24 @@
     st.shadeOff();
     root.classList.add('ready');
     const ms = monsCss(), m = ms[0] || { x: 0, y: 0, w: innerWidth, h: innerHeight };
-    const T = d.from ? { x: d.from[0] / dpr, y: d.from[1] / dpr, w: Math.max(8, d.from[2] / dpr), h: Math.max(8, d.from[3] / dpr) }
+    const T = d.from ? { x: sc(d.from[0] - (d.editorViewport?.x || 0)), y: sc(d.from[1] - (d.editorViewport?.y || 0)), w: Math.max(8, d.from[2] / dpr), h: Math.max(8, d.from[3] / dpr) }
       : { x: m.x + m.w / 2 - 60, y: m.y + m.h / 2 - 40, w: 120, h: 80 };
     const src = 'http://snap.localhost/hist/' + d.hist + '.png';
     try { await RS.invoke('ovl_ready', { n: d.n }); } catch (e) {}
+    if (D !== d || state !== 'editor') return;
     window.focus();
     let res = null;
-    try { res = await ED.open({ url: st.url, surface: st.surface, src, r: T, px: { x: 0, y: 0, w: d.hw, h: d.hh }, T, mons: ms, cfg: C(), dpr, thumb: null }); }
+    try { res = await ED.open({ url: st.url, surface: st.surface, src, r: T, px: { x: 0, y: 0, w: d.hw, h: d.hh }, T, mons: ms, cfg: C(), dpr, thumb: null, frame: d.n, released, started: d.started }); }
     catch (e) { RS.log('history editor ' + e); }
-    if (state !== 'editor') return;
+    if (D !== d || state !== 'editor') return;
     RS.log('history editor closed ' + (res && res.changed ? 'changed' : 'same'));
     close();
   }
 
   // ---------------- the round menu
   let radT = 0, radHov = false;
-  const rpx = () => ({ x: P(r.x), y: P(r.y), w: Math.max(1, P(r.x + r.w) - P(r.x)), h: Math.max(1, P(r.y + r.h) - P(r.y)) });
+  const rpx = () => D?.editorViewport && D.region ? D.region
+    : { x: P(r.x), y: P(r.y), w: Math.max(1, P(r.x + r.w) - P(r.x)), h: Math.max(1, P(r.y + r.h) - P(r.y)) };
   async function radial() {
     const d = D;
     state = 'radial'; busy = true; radHov = false;

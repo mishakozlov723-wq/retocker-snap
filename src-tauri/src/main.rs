@@ -106,6 +106,29 @@ fn capture_claimed(app: &AppHandle, kind: &str) {
   }
 }
 
+// Match the thumbnail's monitor. Only the window moves. A selection that
+// crosses the seam still uses its full, original frame coordinates.
+fn editor_monitor(bounds: &[cap::R], r: cap::R) -> Option<cap::R> {
+  let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+  bounds.iter().copied()
+    .find(|m| x >= m.x && x < m.x + m.w && y >= m.y && y < m.y + m.h)
+    .or_else(|| bounds.iter().copied().max_by_key(|m|
+      m.intersect(r).map_or(0, |a| i64::from(a.w) * i64::from(a.h))))
+}
+
+#[test]
+fn editor_follows_capture_across_offset_displays() {
+  use cap::R;
+  let main = R { x: 1440, y: 659, w: 2560, h: 1440 };
+  let portrait = R { x: 0, y: 0, w: 1440, h: 2560 };
+  let ms = [portrait, main];
+  assert_eq!(editor_monitor(&ms, R { x: 1940, y: 1010, w: 423, h: 409 }), Some(main));
+  assert_eq!(editor_monitor(&ms, R { x: 340, y: 1010, w: 423, h: 409 }), Some(portrait));
+  assert_eq!(editor_monitor(&ms, R { x: 1240, y: 800, w: 400, h: 300 }), Some(main));
+  assert_eq!(editor_monitor(&ms, R { x: 1000, y: 0, w: 1000, h: 300 }), Some(portrait));
+  assert_eq!(editor_monitor(&[], main), None);
+}
+
 /// `extra` goes into the payload as is; mode "edit" opens a history picture in the editor (no delay)
 fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
   // where the keyboard goes back to once the shot is taken
@@ -182,10 +205,7 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
     }
   }
   let started = if selected.is_some() { std::time::Instant::now() } else { started };
-  win::fit_selection(h(&OVL), RECT { left: fx, top: fy, right: fx + fw, bottom: fy + fh });
-  pixels::region(n,selected);
   let mut payload = json!({ "n": n, "w": fw, "h": fh, "wins": wins, "mons": mons, "cur": [cx - fx, cy - fy], "mode": mode, "last": last, "cfg": cfg::all() });
-  if let Some(r) = selected { payload["region"] = json!(r); }
   if editor { payload["nativeEditor"] = json!(true); }
   if acted { payload["cfg"]["capAct"] = json!("none"); }
   if let (Some(p), Some(x)) = (payload.as_object_mut(), extra.as_object()) {
@@ -200,6 +220,29 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
       }
     }
   }
+  let target = if editor {
+    selected
+  } else if mode == "edit" {
+    let a = &payload["from"];
+    Some(cap::R {
+      x: a[0].as_f64().map_or(cx - fx, |v| v.round() as i32),
+      y: a[1].as_f64().map_or(cy - fy, |v| v.round() as i32),
+      w: a[2].as_f64().map_or(1, |v| v.round() as i32),
+      h: a[3].as_f64().map_or(1, |v| v.round() as i32),
+    })
+  } else { None };
+  let viewport = target.and_then(|r| editor_monitor(&bounds, r));
+  let view = viewport.unwrap_or(cap::R { x: 0, y: 0, w: fw, h: fh });
+  let (left, top) = (fx + view.x, fy + view.y);
+  win::fit_selection(h(&OVL), RECT { left, top, right: left + view.w, bottom: top + view.h });
+  if let Some(m) = viewport {
+    payload["editorViewport"] = json!(m);
+    logx::log(&format!("editor frame={n} viewport={}x{} desktop={fw}x{fh} history={}", m.w, m.h, u8::from(mode == "edit")));
+  }
+  // History needs only this monitor as backdrop, the actual image is its PNG.
+  let region = selected.or(viewport);
+  pixels::region(n, region);
+  if let Some(r) = region { payload["region"] = json!(r); }
   payload["grabMs"] = json!(grab_ms);
   payload["prepareMs"] = json!(started.elapsed().as_millis() as u64);
   *SHOT_START.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, started, capture));
@@ -756,18 +799,67 @@ impl Edited {
 }
 
 #[tauri::command]
-async fn ed_put(app: AppHandle, png: String, action: String, hist: Option<bool>, frame: Option<u64>) -> Result<Value, String> {
+fn editor_memory(app: AppHandle, released: Option<u64>) -> Option<Value> {
+  use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+  let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+  unsafe { GlobalMemoryStatusEx(&mut m) }.ok()?;
+  let available = m.ullAvailPhys >> 20;
+  let commit_left = m.ullAvailPageFile >> 20;
+  let low = m.dwMemoryLoad >= 88 || available < 1536 || commit_left < 1024;
+  if let Some(n) = released.filter(|&n| low && n == SEQ.load(Ordering::SeqCst)) {
+    pixels::release_editor(&app, n);
+  }
+  Some(json!({ "load": m.dwMemoryLoad, "available": available, "commitLeft": commit_left, "low": low }))
+}
+
+#[derive(Deserialize)]
+struct EditorOutput {
+  action: String,
+  hist: bool,
+  frame: Option<u64>,
+}
+
+enum EditorPng {
+  Binary(Vec<u8>),
+  Base64(String),
+}
+
+// Send the encoded PNG as a binary IPC body. Keep the JSON compatibility path
+// for WebViews using Tauri's postMessage transport. No retries after output.
+#[tauri::command]
+async fn ed_put(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<Value, String> {
+  use tauri::ipc::InvokeBody;
+  let (png, out) = match request.body() {
+    InvokeBody::Raw(data) => {
+      let Some(meta) = request.headers().get("x-snap-output") else { return Ok(Value::Null) };
+      let out: EditorOutput = serde_json::from_slice(meta.as_bytes()).map_err(|e| e.to_string())?;
+      (EditorPng::Binary(data.clone()), out)
+    }
+    InvokeBody::Json(v) => {
+      let Some(raw) = v.get("png").and_then(Value::as_str) else { return Ok(Value::Null) };
+      let out = EditorOutput {
+        action: v["action"].as_str().unwrap_or_default().into(),
+        hist: v["hist"].as_bool().unwrap_or(false),
+        frame: v["frame"].as_u64(),
+      };
+      (EditorPng::Base64(raw.to_owned()), out)
+    }
+  };
+  let EditorOutput { action, hist, frame } = out;
+  if !matches!(action.as_str(), "copy" | "save") { return Err("invalid editor action".into()); }
   tauri::async_runtime::spawn_blocking(move || {
     use base64::Engine;
-    let raw = png.trim();
-    let raw = raw.strip_prefix("data:image/png;base64,").unwrap_or(raw);
-    let png = base64::engine::general_purpose::STANDARD.decode(raw).map_err(|e| format!("Картинка повреждена: {e}"))?;
-    let img = image::load_from_memory_with_format(&png, image::ImageFormat::Png).map_err(|e| e.to_string())?.to_rgba8();
+    let png = match png {
+      EditorPng::Binary(bytes) => bytes,
+      EditorPng::Base64(raw) => base64::engine::general_purpose::STANDARD.decode(raw)
+        .map_err(|e| format!("Картинка повреждена: {e}"))?,
+    };
+    let img = image::load_from_memory_with_format(&png, image::ImageFormat::Png).map_err(|e| e.to_string())?.into_rgba8();
     let (w, hh) = img.dimensions();
     let mut bgra = img.into_raw();
     for p in bgra.chunks_exact_mut(4) { p.swap(0, 2); }
     let edit = Edited { w, hh, bgra, png };
-    let out = edit.put(&app, &action, hist.unwrap_or(false))?;
+    let out = edit.put(&app, &action, hist)?;
     if let Some(id) = frame {
       let mut last = EDITED.lock().unwrap_or_else(|e| e.into_inner());
       if id == SEQ.load(Ordering::SeqCst) && ACTIVE.load(Ordering::SeqCst) {
@@ -1132,7 +1224,7 @@ fn run_app(ctx: tauri::Context<tauri::Wry>, autostarted: bool) {
     .invoke_handler(tauri::generate_handler![
       ovl_ready, pixels::ovl_pixels, ovl_hide, ovl_alive, ovl_pass, ovl_focus, shot_do, card_hide, cfg_get, cfg_set, hk_record, set_paused, snap_now, hist_list, hist_del, hist_clear, hist_copy,
       hist_text, hist_save, hist_open, hist_edit, copy_text, open_path, open_save_dir, default_save_dir, name_preview, groq_test, show_settings, quit,
-      app_info, upd_check, upd_install, autostart, open_url, open_logs, log, win_ctl, ed_put, stroke_after_edit
+      app_info, upd_check, upd_install, autostart, open_url, open_logs, log, win_ctl, editor_memory, ed_put, stroke_after_edit
     ])
     .setup(move |app| {
       let hnd = app.handle().clone();

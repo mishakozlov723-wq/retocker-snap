@@ -40,17 +40,76 @@
   const TFONT = s => `700 ${s}px Manrope, system-ui, sans-serif`;
 
   let E = null;      // the open editor
-  let last = null;   // the last edited picture as PNG (base64), for the capsule buttons after the editor is closed
+  let last = null;   // last encoded image for the fallback overlay's copy/save buttons
   const ED = window.ED = {};
+  ED.monitor = monitor;
   ED.isOpen = () => !!E;
   ED.edited = () => last;
   ED.reset = () => { last = null; };
-  ED.put = a => last ? RS.invoke('ed_put', { png: last.png, action: a, hist: false }) : Promise.reject('нет правок');
+  ED.put = a => last ? sendPng(last.blob, a, false, null) : Promise.reject('нет правок');
   ED.abort = () => { if (!E) return; const d = E.done; kill(); d(null); };
   ED.open = o => new Promise(done => {
     if (E) return done(null);
-    build(o, done).catch(err => { RS.log('editor failed: ' + (err && err.message || err)); if (E) { kill(); } done(null); });
+    build(o, done).catch(() => {
+      if (E?.done !== done) return;
+      RS.log(`editor frame=${o.frame} failed stage=${E.stage}`);
+      ED.abort();
+    });
   });
+
+  // Timings and buffer sizes only. No image, clipboard, text or input data.
+  const ms = v => Math.round(v * 10) / 10;
+  const elapsed = s => ms(performance.now() - s.start);
+  const bytes = c => c ? c.width * c.height * 4 : 0;
+  function bufferMB(s) {
+    const layers = new Set([s.o.surface, s.src, s.base, s.live, s.ann, s.backdrop, ...s.bc.values()]);
+    return ms([...layers].reduce((sum, c) => sum + bytes(c), 0) / 1048576);
+  }
+  function trimBlur(s, keep) {
+    while (s.bc.size > keep) {
+      const key = s.bc.keys().next().value;
+      s.bc.get(key).width = 0;
+      s.bc.delete(key);
+    }
+  }
+  async function memory(s) {
+    const released = s.o.released === s.o.frame && !s.reclaimed ? s.o.frame : null;
+    const m = await RS.invoke('editor_memory', { released }).catch(() => null);
+    if (!m || E !== s || s.closing) return;
+    const low = m.low;
+    if (low) s.reclaimed = true;
+    const changed = s.low !== low;
+    s.low = low;
+    s.minFree = Math.min(s.minFree ?? Infinity, m.available);
+    s.blurLimit = low || s.iw * s.ih * 8 > 32 * 1048576 ? 1 : 2;
+    trimBlur(s, s.blurLimit);
+    if (low && !s.drag && s.live?.width) s.live.width = 0;
+    if (low && !s.drag && s.tool !== 'blur') trimBlur(s, 0);
+    if (changed) RS.log(`editor memory frame=${s.o.frame} load_pct=${m.load} available_mb=${m.available} commit_left_mb=${m.commitLeft} low=${+low} blur_limit=${s.blurLimit}`);
+  }
+  // Motion can lose its completion signal on an occluded or resized WebView.
+  // Finish the geometry ourselves and ignore late callbacks, even after reopen.
+  async function transition(stage, sp, update) {
+    const s = E, start = performance.now();
+    let active = true, timer, prev = start, gap = 0, frames = 0;
+    const tick = p => {
+      if (!active || E !== s) return;
+      const now = performance.now();
+      gap = Math.max(gap, now - prev); prev = now; frames++;
+      update(p);
+    };
+    const timeout = new Promise(resolve => {
+      timer = setTimeout(() => resolve('timeout'), 900);
+      s.cancelMotion = () => resolve('cancel');
+    });
+    let result;
+    try { result = await Promise.race([timeout, RS.drive(sp, tick).then(() => 'ok')]); }
+    catch { result = 'error'; }
+    finally { active = false; clearTimeout(timer); s.cancelMotion = null; }
+    if (E !== s) return;
+    if (result !== 'ok') update(1);
+    RS.log(`editor motion frame=${s.o.frame} stage=${stage} result=${result} ms=${ms(performance.now() - start)} frames=${frames} max_gap_ms=${ms(gap)}`);
+  }
 
   // ---------------- helpers for looks
   function fadeIn(el) {
@@ -147,10 +206,9 @@
       fit(w, h);
     };
     set(0);
-    return RS.drive(sp, set);
+    return transition(E.closing ? 'close' : 'open', sp, set);
   }
-  const toImg = e => {
-    const b = E.view.getBoundingClientRect();
+  const toImg = (e, b = E.view.getBoundingClientRect()) => {
     return [E.V.x + (e.clientX - b.left) / E.lay.k, E.V.y + (e.clientY - b.top) / E.lay.k];
   };
   const viewOf = () => { let V = { x: 0, y: 0, w: E.iw, h: E.ih }; for (const op of E.ops) if (op.t === 'crop') V = { ...op.r }; return V; };
@@ -161,7 +219,9 @@
   // ---------------- building
   async function build(o, done) {
     const c = o.cfg || {};
-    E = {
+    const s = E = {
+      stage: 'prepare', start: performance.now(), blurLimit: 1,
+      perf: { n: 0, wait: [], maxWait: 0, slow: 0, maxDraw: 0, maxCommit: 0 },
       o, done, ops: [], redo: [], ver: 0, copied: 0, saved: false, histVer: 0, busy: false, closing: false, ui: false,
       drag: null, tx: null, hideText: -1, pv: null, seli: -1, raf: 0, bc: new Map(),
       tool: DRAW.has(c.edTool) && c.edTool !== 'pick' ? c.edTool : 'brush', prevTool: 'brush',
@@ -169,6 +229,13 @@
       sz: cl(+c.edSize || 6, 2, 40), fs: cl(+c.edText || 28, 12, 96),
       iw: Math.max(1, Math.round(o.px.w)), ih: Math.max(1, Math.round(o.px.h)),
     };
+    s.openTimer = setTimeout(() => {
+      if (E !== s || s.ui || s.closing) return;
+      RS.log(`editor frame=${o.frame} open_timeout stage=${s.stage} ms=${elapsed(s)}`);
+      ED.abort();
+    }, 3500);
+    memory(s);
+    s.memoryTimer = setInterval(() => memory(s), 5000);
     E.m = monitor(o);
     E.V = { x: 0, y: 0, w: E.iw, h: E.ih };
     const root = E.root = $e('div', 'ed', document.body);
@@ -176,8 +243,10 @@
     root.addEventListener('contextmenu', e => e.preventDefault());
     root.addEventListener('pointermove', ringMove);
     const bg = E.bg = $e('div', 'edbg', root);
+    Object.assign(bg.style, { left: E.m.x + 'px', top: E.m.y + 'px', width: E.m.w + 'px', height: E.m.h + 'px' });
     const bi = $e(o.surface ? 'canvas' : 'img', '', bg);
     if (o.surface) {
+      E.backdrop = bi;
       // Only the blurred backdrop can be low resolution. The edit below uses
       // the original capture pixels, independently of monitor scaling.
       const ratio = Math.min(1, 960 / Math.max(o.surface.width, o.surface.height));
@@ -185,11 +254,15 @@
       bi.height = Math.max(1, Math.round(o.surface.height * ratio));
       bi.getContext('2d').drawImage(o.surface, 0, 0, bi.width, bi.height);
     } else bi.src = o.url;
-    bi.style.width = innerWidth + 'px'; bi.style.height = innerHeight + 'px';
+    // Keep the original framing behind the translucent controls. The small
+    // texture is clipped to the monitor, the other screen has no overlay.
+    const bgArea = o.backdrop || { ...E.m, x: 0, y: 0 };
+    bi.style.width = bgArea.w + 'px'; bi.style.height = bgArea.h + 'px';
+    bi.style.left = -bgArea.x - E.m.x + 'px'; bi.style.top = -bgArea.y - E.m.y + 'px';
     $e('i', '', bg);
     const v = E.view = $e('div', 'edv', root);
     E.wrap = $e('div', 'edw', v);
-    const mk = () => { const x = $e('canvas', '', E.wrap); x.width = E.iw; x.height = E.ih; return x; };
+    const mk = () => { const x = $e('canvas', '', E.wrap); x.width = 0; x.height = E.ih; return x; };
     E.base = mk(); E.ann = mk(); E.live = mk();
     E.crop = $e('div', 'edcrop', v);
     for (const h of ['tl', 't', 'tr', 'r', 'br', 'b', 'bl', 'l']) $e('i', 'ech ech-' + h, E.crop).dataset.h = h;
@@ -220,13 +293,15 @@
     }
     else { gi.src = o.url; gi.style.width = innerWidth + 'px'; gi.style.height = innerHeight + 'px'; }
     gh.style.visibility = 'hidden';
-    // The animation canvas can remain the editor's unmodified source.
-    if (fromPixels) E.src = gi;
-    const load = fromPixels ? Promise.resolve() : loadPic(o);
+    // A native crop already is an immutable source. The entrance canvas becomes
+    // the visible base layer instead of copying a full image at the swap.
+    const exact = fromPixels && !o.px.x && !o.px.y && o.surface.width === E.iw && o.surface.height === E.ih;
+    if (fromPixels) E.src = exact ? o.surface : gi;
+    const load = fromPixels ? Promise.resolve() : loadPic(o, s);
     load.catch(() => {});
     await fonts();
-    if (!E) return;
-    if (o.src) { await Promise.race([gi.decode().catch(() => {}), new Promise(r => setTimeout(r, 1500))]); if (!E) return; }
+    if (E !== s) return;
+    if (o.src) { await Promise.race([gi.decode().catch(() => {}), new Promise(r => setTimeout(r, 1500))]); if (E !== s) return; }
     measure();
     E.lay = layout(E.V);
     place(E.V, E.lay);
@@ -236,31 +311,42 @@
     if (o.thumb) o.thumb.style.visibility = 'hidden';
     gh.style.visibility = '';
     RS.anim(bg, { opacity: 1 }, { duration: .3, ease: [.3, 0, .2, 1] });
+    s.stage = 'open';
     await morph(gh, o.T, E.lay, o.thumbRadius ?? THUMB_R, RAD, SP_OPEN, (w, h) => cover(gi, w, h, PA));
+    if (E !== s) return;
+    s.stage = 'decode';
     await load;
-    if (!E) return;
-    render();
+    if (E !== s) return;
+    s.stage = 'render';
+    if (exact) {
+      gi.style.transform = '';
+      E.base.replaceWith(gi); E.base = gi;
+    } else renderBase();
     // the canvas shows the very same pixels: the swap is invisible
     v.classList.add('on'); gh.remove();
-    E.ui = true;
+    clearTimeout(s.openTimer);
+    s.stage = 'ready'; E.ui = true;
+    const total = ms(performance.now() - (o.started ?? s.start));
+    RS.log(`editor ready frame=${o.frame} open_ms=${elapsed(s)} total_ms=${total} buffers_mb=${bufferMB(s)} reuse=${+!!exact}`);
     fadeIn(E.opt);
-    setTimeout(() => E && fadeIn(E.bar), 45);
+    setTimeout(() => { if (E === s && s.ui) fadeIn(s.bar); }, 45);
     ringShow();
   }
-  async function loadPic(o) {
+  async function loadPic(o, s) {
     const sx = Math.round(o.px.x), sy = Math.round(o.px.y);
     let bmp = null;
     try {
       const res = await fetch(o.src || o.url);
       if (!res.ok) throw new Error('frame ' + res.status);
-      bmp = await createImageBitmap(await res.blob(), sx, sy, E.iw, E.ih);
+      bmp = await createImageBitmap(await res.blob(), sx, sy, s.iw, s.ih);
     } catch (e) {
-      RS.log('editor fetch: ' + (e && e.message || e) + ', trying the image');
+      if (E !== s) return;
+      RS.log(`editor frame=${o.frame} decode_fallback=1`);
       const im = new Image(); im.crossOrigin = 'anonymous'; im.src = o.src || o.url;
       await im.decode();
-      bmp = await createImageBitmap(im, sx, sy, E.iw, E.ih);
+      bmp = await createImageBitmap(im, sx, sy, s.iw, s.ih);
     }
-    if (!E) { if (bmp.close) bmp.close(); return; }
+    if (E !== s) { if (bmp.close) bmp.close(); return; }
     E.src = bmp;
   }
   function measure() {
@@ -407,11 +493,26 @@
   }
   const look = (op, p) => p && Object.keys(p).length ? { ...op, ...p } : op;
   const lookAt = i => look(E.ops[i], state()[i]);
-  function pathOf(c, pts) {
+  function pathOf(c, pts, preview) {
     c.beginPath();
     c.moveTo(pts[0][0], pts[0][1]);
     if (pts.length === 1) { c.lineTo(pts[0][0] + .01, pts[0][1]); return; }
+    // On a revisit (especially with translucent markers), include every old
+    // section touching the patch in a single stroke. Skip disjoint blocks.
+    let resume = false;
     for (let i = 1; i < pts.length - 1; i++) {
+      if (preview && (i - 1) % BLOCK === 0 && i + BLOCK < pts.length) {
+        const index = (i - 1) / BLOCK;
+        const a = preview.blocks[index] ??= extent(pts, i - 1, i + BLOCK, preview.op.w / 2 + 2);
+        const b = preview.patch;
+        if (a.x >= b.r || b.x >= a.r || a.y >= b.b || b.y >= a.b) {
+          i += BLOCK - 1; resume = true; continue;
+        }
+      }
+      if (resume) {
+        c.moveTo((pts[i - 1][0] + pts[i][0]) / 2, (pts[i - 1][1] + pts[i][1]) / 2);
+        resume = false;
+      }
       const mx = (pts[i][0] + pts[i + 1][0]) / 2, my = (pts[i][1] + pts[i + 1][1]) / 2;
       c.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
     }
@@ -466,7 +567,7 @@
     lines.forEach((l, j) => c.fillText(l, x, y + j * lh + off));
     c.restore();
   }
-  function drawOp(c, op, i, st) {
+  function drawOp(c, op, i, st, preview) {
     const lk = st && st[i] ? look(op, st[i]) : op;
     if (lk.del) { op._box = null; return; }
     if (op.t === 'path') {
@@ -476,7 +577,7 @@
       if (op.tool === 'eraser') c.globalCompositeOperation = 'destination-out';
       if (op.tool === 'marker') c.globalAlpha = .38;
       c.strokeStyle = op.tool === 'eraser' ? '#000' : lk.c; c.lineWidth = lk.w; c.lineCap = 'round'; c.lineJoin = 'round';
-      pathOf(c, op.pts); c.stroke();
+      pathOf(c, op.pts, preview); c.stroke();
       c.restore();
     } else if (op.t === 'shape') shape(c, lk);
     else if (op.t === 'text') text(c, op, lk, i);
@@ -487,6 +588,7 @@
   function blurred(f) {
     let c = E.bc.get(f);
     if (c) { E.bc.delete(f); E.bc.set(f, c); return c; }
+    trimBlur(E, E.blurLimit - 1);
     const sw = Math.max(1, Math.round(E.iw / f)), sh = Math.max(1, Math.round(E.ih / f));
     const sm = document.createElement('canvas'); sm.width = sw; sm.height = sh;
     const s = sm.getContext('2d'); s.imageSmoothingEnabled = true; s.imageSmoothingQuality = 'high';
@@ -497,47 +599,108 @@
     t.filter = `blur(${(f * .5).toFixed(1)}px)`;
     t.drawImage(sm, 0, 0, sw, sh, -f * .5, -f * .5, E.iw + f, E.ih + f);
     t.filter = 'none';
+    sm.width = 0;
     E.bc.set(f, c);
-    while (E.bc.size > 2) E.bc.delete(E.bc.keys().next().value);
     return c;
   }
-  function blurStroke(c, op) {
+  function blurStroke(c, op, preview) {
     if (!E.src) return;
     c.save();
-    c.strokeStyle = c.createPattern(blurred(bstr(op.w)), 'no-repeat');
+    const pattern = preview?.pattern || c.createPattern(blurred(bstr(op.w)), 'no-repeat');
+    if (preview) preview.pattern = pattern;
+    c.strokeStyle = pattern;
     c.lineWidth = op.w; c.lineCap = 'round'; c.lineJoin = 'round';
-    pathOf(c, op.pts); c.stroke();
+    pathOf(c, op.pts, preview); c.stroke();
     c.restore();
   }
   function warmBlur() {
     clearTimeout(E.bwT);
-    E.bwT = setTimeout(() => { if (E && E.src && E.tool === 'blur' && !E.drag && E.lay) blurred(bstr(width('blur') / E.lay.k)); }, 60);
+    E.bwT = setTimeout(() => { if (E?.src && !E.low && E.tool === 'blur' && !E.drag && E.lay) blurred(bstr(width('blur') / E.lay.k)); }, 60);
+  }
+  function layer(canvas) {
+    if (!canvas.width) canvas.width = E.iw;
+    return canvas.getContext('2d');
   }
   function renderBase() {
-    const b = E.base.getContext('2d');
+    const b = layer(E.base);
     b.clearRect(0, 0, E.iw, E.ih);
     b.drawImage(E.src, 0, 0);
     for (const op of E.ops) if (op.t === 'path' && op.tool === 'blur') blurStroke(b, op);
   }
-  function renderAnn(extra) {
-    const a = E.ann.getContext('2d'), st = state();
+  function renderAnn() {
+    if (!E.ops.some(op => canSel(op))) { E.ann.width = 0; return; }
+    const a = layer(E.ann), st = state();
     a.clearRect(0, 0, E.iw, E.ih);
     E.ops.forEach((op, i) => drawOp(a, op, i, st));
-    if (extra) drawOp(a, extra, -1, null);
   }
-  function render() { if (!E || !E.src) return; renderBase(); renderAnn(); }
-  function clearLive() { E.live.getContext('2d').clearRect(0, 0, E.iw, E.ih); }
-  function liveFrame() { if (E.raf) return; E.raf = requestAnimationFrame(() => { if (!E) return; E.raf = 0; drawLive(); }); }
+  const BLOCK = 16;
+  function extent(points, first, last, pad) {
+    let x = Infinity, y = Infinity, r = -Infinity, b = -Infinity;
+    for (let i = first; i <= last; i++) {
+      const p = points[i];
+      x = Math.min(x, p[0]); y = Math.min(y, p[1]); r = Math.max(r, p[0]); b = Math.max(b, p[1]);
+    }
+    return { x: Math.max(0, Math.floor(x - pad)), y: Math.max(0, Math.floor(y - pad)),
+      r: Math.min(E.iw, Math.ceil(r + pad)), b: Math.min(E.ih, Math.ceil(b + pad)) };
+  }
+  const union = (a, b) => a ? { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), r: Math.max(a.r, b.r), b: Math.max(a.b, b.b) } : b;
+  function clearLive(d) {
+    E.ann.style.visibility = ''; E.live.style.zIndex = ''; E.ann.style.zIndex = '';
+    const b = d.dirty;
+    if (!E.live.width || !b) return;
+    if (d.op.tool === 'eraser') E.live.width = 0;
+    else {
+      layer(E.live).clearRect(b.x, b.y, b.r - b.x, b.b - b.y);
+      // Reuse the scratch layer across quick strokes, then return its storage.
+      const s = E;
+      s.scratchTimer = setTimeout(() => {
+        if (E === s && !s.drag) s.live.width = 0;
+      }, s.low ? 450 : 5000);
+    }
+  }
+  function liveFrame() {
+    if (E.raf) return;
+    const s = E, queued = performance.now();
+    E.raf = requestAnimationFrame(() => {
+      if (E !== s) return;
+      E.raf = 0;
+      const start = performance.now(), p = s.perf, wait = start - queued;
+      drawLive();
+      const cost = performance.now() - start;
+      p.wait[p.n++ % 512] = wait;
+      p.maxWait = Math.max(p.maxWait, wait); p.maxDraw = Math.max(p.maxDraw, cost);
+      if (wait + cost > 32) p.slow++;
+    });
+  }
   function drawLive() {
-    const d = E.drag; clearLive();
+    const d = E.drag;
     if (!d) return;
-    const c = E.live.getContext('2d');
+    if (d.k === 'mvtext' || d.k === 'selmv' || d.k === 'selh') { renderAnn(); placeSel(); return; }
+    const op = d.op;
+    if (!op) return;
     if (d.k === 'path') {
-      if (d.op.tool === 'eraser') return renderAnn(d.op);
-      if (d.op.tool === 'blur') return blurStroke(c, d.op);
-      drawOp(c, d.op);
-    } else if (d.k === 'shape') { if (d.moved) drawOp(c, d.op); }
-    else if (d.k === 'mvtext' || d.k === 'selmv' || d.k === 'selh') { renderAnn(); placeSel(); }
+      // Only the old provisional line and new quadratic tail can change.
+      d.patch = extent(op.pts, Math.max(0, d.count - 2), op.pts.length - 1, op.w / 2 + 2);
+      d.count = op.pts.length;
+    } else {
+      const pad = op.tool === 'arrow' ? Math.max(12, op.w * 3.6) + op.w : op.w;
+      const next = extent([op.a, op.b], 0, 1, pad + 2);
+      d.patch = union(d.prev, next); d.prev = next;
+    }
+    const { x, y, r, b } = d.patch, w = r - x, h = b - y;
+    if (w <= 0 || h <= 0 || (op.tool === 'eraser' && !E.ann.width)) return;
+    const c = layer(E.live);
+    if (op.tool === 'eraser' && !d.dirty) {
+      c.drawImage(E.ann, 0, 0);
+      E.ann.style.visibility = 'hidden';
+    }
+    d.dirty = union(d.dirty, d.patch);
+    c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip();
+    c.clearRect(x, y, w, h);
+    if (op.tool === 'eraser') c.drawImage(E.ann, x, y, w, h, x, y, w, h);
+    if (op.tool === 'blur') blurStroke(c, op, d);
+    else drawOp(c, op, -1, null, d);
+    c.restore();
   }
 
   // ---------------- steps & undo
@@ -553,13 +716,16 @@
     set(E.bu, E.ops.length > 0); set(E.br, E.redo.length > 0);
   }
   function history(fn) {
-    if (!E || !E.ui || E.anim || E.busy) return;
+    if (!E || !E.ui || E.anim || E.busy || E.drag) return;
     if (E.tx) commitText();
     E.pv = null; select(-1);
+    const n = E.ops.length, prev = E.ops[n - 1];
     if (!fn()) return;
     E.ver++; updUndo();
     const V0 = E.V; E.V = viewOf();
-    render();
+    const step = E.ops.length < n ? prev : E.ops[n];
+    if (step.tool === 'blur') renderBase();
+    else if (step.t !== 'crop') renderAnn();
     if (!same(V0, E.V)) relayout(V0);
   }
   const undo = () => history(() => { if (!E.ops.length) return false; E.redo.push(E.ops.pop()); return true; });
@@ -569,14 +735,15 @@
     const a = E.lay, V1 = E.V, b = layout(V1);
     E.lay = b; E.anim = true; ringShow();
     E.crop.style.display = 'none';
-    return RS.drive(SP_LAY, p => {
+    const s = E;
+    return transition('crop', SP_LAY, p => {
       if (!E) return;
       const k = L(a.k, b.k, p);
       const V = { x: L(V0.x, V1.x, p), y: L(V0.y, V1.y, p), w: Math.max(1, L(V0.w, V1.w, p)), h: Math.max(1, L(V0.h, V1.h, p)) };
       const cx = L(a.x + a.w / 2, b.x + b.w / 2, p), cy = L(a.y + a.h / 2, b.y + b.h / 2, p), w = V.w * k, h = V.h * k;
       place(V, { k, x: cx - w / 2, y: cy - h / 2, w, h, oy: L(a.oy, b.oy, p), by: L(a.by, b.by, p), cx: b.cx });
     }).then(() => {
-      if (!E) return;
+      if (E !== s) return;
       place(E.V, E.lay); E.anim = false;
       if (E.tool === 'crop') { E.cr = { ...E.V }; placeCrop(); E.crop.style.display = 'block'; }
       ringShow();
@@ -728,7 +895,8 @@
 
   // ---------------- pointer
   function down(e) {
-    if (!E || !E.ui || E.anim || E.busy || e.button !== 0) return;
+    if (!E || !E.ui || E.anim || E.busy || E.drag || e.button !== 0) return;
+    clearTimeout(E.scratchTimer);
     if (E.tx) { commitText(); if (E.tool === 'text') return; }
     const p = toImg(e), t = E.tool;
     try { E.view.setPointerCapture(e.pointerId); } catch (err) {}
@@ -751,7 +919,7 @@
     if (RING[t]) {
       // a blur stroke is drawn under the annotations right away, like it will be after release
       if (t === 'blur') { E.live.style.zIndex = '1'; E.ann.style.zIndex = '2'; }
-      E.drag = { k: 'path', op: { t: 'path', tool: t, pts: [p], w, c: E.color } };
+      E.drag = { k: 'path', count: 0, blocks: [], op: { t: 'path', tool: t, pts: [p], w, c: E.color } };
       liveFrame();
       return;
     }
@@ -772,11 +940,13 @@
     }
     if (d.k === 'path') {
       const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+      const box = E.view.getBoundingClientRect(), n = d.op.pts.length;
       for (const q of (evs.length ? evs : [e])) {
-        const p = toImg(q), z = d.op.pts[d.op.pts.length - 1];
+        const p = toImg(q, box), z = d.op.pts[d.op.pts.length - 1];
         if (Math.hypot(p[0] - z[0], p[1] - z[1]) * E.lay.k >= 1.2) d.op.pts.push(p);
       }
-      return liveFrame();
+      if (n !== d.op.pts.length) liveFrame();
+      return;
     }
     const p = toImg(e);
     if (d.k === 'shape') {
@@ -799,19 +969,22 @@
     const d = E.drag; if (!d) return;
     E.drag = null;
     if (E.raf) { cancelAnimationFrame(E.raf); E.raf = 0; }
-    if (d.k === 'path') {
+    const start = performance.now();
+    if (d.k === 'path' || d.k === 'shape') {
+      clearLive(d);
+      if (d.k === 'shape' && !d.moved) return;
+      // Commit the original complete curve once, on top of existing pixels.
       push(d.op);
-      if (d.op.tool === 'blur') { blurStroke(E.base.getContext('2d'), d.op); clearLive(); E.live.style.zIndex = ''; E.ann.style.zIndex = ''; }
-      else { clearLive(); renderAnn(); }
-    } else if (d.k === 'shape') {
-      clearLive();
-      if (d.moved) { push(d.op); renderAnn(); select(E.ops.length - 1); }
+      if (d.op.tool === 'blur') blurStroke(layer(E.base), d.op);
+      else if (d.op.tool !== 'eraser' || E.ann.width) drawOp(layer(E.ann), d.op);
+      if (d.k === 'shape') select(E.ops.length - 1);
     } else if (d.k === 'mvtext' || d.k === 'selmv' || d.k === 'selh') {
       const v = E.pv; E.pv = null;
       if (d.moved && v) push({ t: 'set', i: v.i, p: v.p });
       renderAnn(); placeSel();
       if (d.k === 'mvtext' && !d.moved) openText(null, d.i);
     } else if (d.k === 'newtext') openText(d.p0);
+    E.perf.maxCommit = Math.max(E.perf.maxCommit, performance.now() - start);
   }
   function constrain(op) {
     const [x1, y1] = op.a, dx = op.b[0] - x1, dy = op.b[1] - y1;
@@ -895,7 +1068,7 @@
     const c = E.lpc || (E.lpc = E.lps.getContext('2d', { willReadFrequently: true }));
     c.clearRect(0, 0, LPN, LPN); c.fillStyle = '#111'; c.fillRect(0, 0, LPN, LPN);
     c.drawImage(E.base, x - h, y - h, LPN, LPN, 0, 0, LPN, LPN);
-    c.drawImage(E.ann, x - h, y - h, LPN, LPN, 0, 0, LPN, LPN);
+    if (E.ann.width) c.drawImage(E.ann, x - h, y - h, LPN, LPN, 0, 0, LPN, LPN);
     const d = c.getImageData(h, h, 1, 1).data;
     const hex = '#' + [d[0], d[1], d[2]].map(v => v.toString(16).padStart(2, '0')).join('');
     const z = E.lpz.getContext('2d'); z.imageSmoothingEnabled = false;
@@ -988,6 +1161,11 @@
     if (!E) return;
     e.stopImmediatePropagation();
     const k = e.key, c = e.code, ctrl = e.ctrlKey || e.metaKey;
+    if (k === 'Escape' && !E.ui && !E.closing) {
+      e.preventDefault();
+      RS.log(`editor frame=${E.o.frame} cancelled stage=${E.stage} ms=${elapsed(E)}`);
+      return ED.abort();
+    }
     if (E.tx) {
       if (k === 'Escape' || (k === 'Enter' && !e.shiftKey)) { e.preventDefault(); commitText(); }
       return;
@@ -1018,35 +1196,55 @@
     c.width = Math.max(1, Math.round(V.w)); c.height = Math.max(1, Math.round(V.h));
     const x = c.getContext('2d');
     x.drawImage(E.base, V.x, V.y, c.width, c.height, 0, 0, c.width, c.height);
-    x.drawImage(E.ann, V.x, V.y, c.width, c.height, 0, 0, c.width, c.height);
+    if (E.ann.width) x.drawImage(E.ann, V.x, V.y, c.width, c.height, 0, 0, c.width, c.height);
     return c;
   }
-  const png = c => new Promise((res, rej) => c.toBlob(b => {
-    if (!b) return rej(new Error('PNG не получился'));
-    const r = new FileReader();
-    r.onload = () => res(String(r.result).split(',')[1] || '');
-    r.onerror = () => rej(r.error);
-    r.readAsDataURL(b);
-  }, 'image/png'));
-  async function put(a) {
-    if (!E || E.busy || !E.src) return false;
+  const png = c => new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('PNG не получился')), 'image/png'));
+  async function sendPng(blob, action, hist, frame) {
+    const meta = { action, hist, frame };
+    const result = await window.__TAURI__.core.invoke('ed_put', await blob.arrayBuffer(), {
+      headers: { 'x-snap-output': JSON.stringify(meta) }
+    });
+    // Rust returns null only before any side effects on a JSON-only bridge.
+    if (result !== null) return 'binary';
+    const data = await new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(String(r.result).split(',')[1] || '');
+      r.onerror = () => rej(r.error);
+      r.readAsDataURL(blob);
+    });
+    await RS.invoke('ed_put', { ...meta, png: data });
+    return 'json';
+  }
+  async function put(a, composed) {
+    if (!E || E.busy || E.drag || !E.src) return false;
     if (E.tx) commitText();
+    const s = E, start = performance.now();
     E.busy = true;
+    let c;
     try {
-      const c = compose(), data = await png(c);
+      c = composed || compose();
+      const data = await png(c);
+      if (E !== s) return false;
+      const encoded = performance.now();
       const hist = E.ops.length > 0 && E.histVer !== E.ver;
-      await RS.invoke('ed_put', { png: data, action: a, hist, frame: E.ops.length ? E.o.nativeFrame : null });
+      const path = await sendPng(data, a, hist, E.ops.length ? E.o.nativeFrame : null);
+      if (E !== s) return false;
+      RS.log(`editor output frame=${s.o.frame} action=${a} path=${path} encode_ms=${ms(encoded - start)} native_ms=${ms(performance.now() - encoded)}`);
       if (hist) E.histVer = E.ver;
-      if (E.ops.length) last = { png: data, w: c.width, h: c.height };
+      if (E.ops.length && !E.o.src) last = { blob: data, w: c.width, h: c.height };
       if (a === 'copy') E.copied = E.ver; else E.saved = true;
       if (E.ui) toast(a === 'copy' ? 'Скопировано' : 'Сохранено', true);
       return true;
     } catch (err) {
       const m = String(err && err.message || err || 'Не получилось');
-      RS.log('editor ' + a + ': ' + m);
-      if (E) toast(m.slice(0, 60), false);
+      RS.log(`editor output frame=${s.o.frame} action=${a} failed=1`);
+      if (E === s) toast(m.slice(0, 60), false);
       return false;
-    } finally { if (E) E.busy = false; }
+    } finally {
+      if (c && !composed) c.width = 0;
+      if (E === s) E.busy = false;
+    }
   }
   async function close(why) {
     if (!E || E.closing || E.busy) return;
@@ -1055,24 +1253,29 @@
     if (E.drag) return;
     if (E.pv) commitPv();
     select(-1);
-    const edited = E.ops.length > 0;
+    const s = E, edited = E.ops.length > 0;
+    clearTimeout(E.bwT);
+    trimBlur(E, 0);
+    E.live.width = 0;
+    const c = edited ? compose() : E.base;
     // edited: the changed picture goes to the clipboard straight away
-    if (edited && E.copied !== E.ver && !(await put('copy'))) return;
-    if (!E || E.closing) return;
+    if (edited && E.copied !== E.ver && !(await put('copy', c))) { c.width = 0; return; }
+    if (E !== s || E.closing) return;
     const o = E.o;
     E.closing = true; E.ui = false;
     hideTip(); ringShow();
     RS.log('editor closed: ' + why + (edited ? ` (edited, ${E.ops.length} steps)` : ''));
-    const c = compose(), A = { x: 0, y: 0, w: c.width, h: c.height };
+    const A = { x: 0, y: 0, w: c.width, h: c.height };
     const gh = $e('div', 'edgh', E.root); gh.appendChild(c);
     c.style.width = c.width + 'px'; c.style.height = c.height + 'px';
     cover(c, E.lay.w, E.lay.h, A);
     gh.style.left = E.lay.x + 'px'; gh.style.top = E.lay.y + 'px'; gh.style.width = E.lay.w + 'px'; gh.style.height = E.lay.h + 'px';
     E.view.classList.remove('on');
+    if (edited) { E.ann.width = 0; E.base.width = 0; }
     fadeOut(E.opt); fadeOut(E.bar); RS.anim(E.toast, { opacity: 0 }, { duration: .12 });
     RS.anim(E.bg, { opacity: 0 }, { duration: .34, ease: [.3, 0, .2, 1] });
     await morph(gh, E.lay, o.T, RAD, o.thumbRadius ?? THUMB_R, SP_CLOSE, (w, h) => cover(c, w, h, A));
-    if (!E) return;
+    if (E !== s) return;
     // the capsule thumbnail shows the edited picture from now on
     if (edited && o.thumb) {
       for (const ch of o.thumb.children) if (ch.matches('img,canvas')) ch.style.display = 'none';
@@ -1093,11 +1296,27 @@
   function kill() {
     if (!E) return;
     if (E.raf) cancelAnimationFrame(E.raf);
+    if (E.lpRaf) cancelAnimationFrame(E.lpRaf);
+    E.cancelMotion?.();
+    clearTimeout(E.openTimer);
+    clearInterval(E.memoryTimer);
+    clearTimeout(E.scratchTimer);
+    clearTimeout(E.bwT);
     clearTimeout(E.toastT);
+    const p = E.perf;
+    p.wait.sort((a, b) => a - b);
+    const p95 = p.wait[Math.ceil(.95 * p.wait.length) - 1] || 0;
+    RS.log(`editor perf frame=${E.o.frame} frames=${p.n} wait_p95_ms=${ms(p95)} wait_max_ms=${ms(p.maxWait)} draw_max_ms=${ms(p.maxDraw)} commit_max_ms=${ms(p.maxCommit)} over32=${p.slow} min_free_mb=${E.minFree ?? -1}`);
+    trimBlur(E, 0);
     if (E.o.thumb) E.o.thumb.style.visibility = '';
-    E.root.remove();
-    if (E.src && E.src.close) E.src.close();
+    const s = E;
     E = null;
+    s.root?.querySelectorAll('canvas').forEach(c => { c.width = 0; });
+    s.root?.remove();
+    if (s.src && s.src !== s.o.surface) {
+      if (s.src.close) s.src.close();
+      else s.src.width = 0;
+    }
   }
 
   // ---------------- for the build check: real pointer events on the canvas

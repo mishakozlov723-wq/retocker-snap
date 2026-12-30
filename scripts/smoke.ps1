@@ -326,6 +326,10 @@ if ($trace -match 'native frame=\d+ renderer=dcomp ') {
   } finally { $before.Dispose(); $after.Dispose() }
 } elseif ($trace -notmatch 'native frame=\d+ fallback=') { throw 'No native selection attempt' }
 if ($trace -notmatch 'editor open 640x380') { throw 'Editor did not open on the selected crop' }
+if ($trace -notmatch 'editor ready frame=\d+ open_ms=[\d.]+ total_ms=[\d.]+ buffers_mb=') { throw 'Editor did not reveal the canvas' }
+if ($trace -notmatch 'test_ed draw: 6 steps' -or $trace -notmatch 'editor perf frame=\d+ frames=[1-9]') { throw 'Editor did not draw or report its timing' }
+if ($trace -notmatch 'editor output frame=\d+ action=copy path=(binary|json) ' -or $trace -notmatch 'editor copy 538x236') { throw 'Editor did not copy the edited crop' }
+if ($trace -match 'editor frame=\d+ (failed|open_timeout)|editor output .* failed=1') { throw 'Editor failed or timed out' }
 foreach ($phase in 'wave', 'stroke-in', 'stroke-out') {
   if ($trace -notmatch "anim frame=\d+ phase=$phase .*max_ms=") { throw "Missing animation trace for $phase" }
 }

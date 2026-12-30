@@ -189,7 +189,7 @@ if ($env:GITHUB_ACTIONS -eq 'true') {
   } finally { [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
   Start-Sleep -Milliseconds 350
   Start-Process $exe -ArgumentList '--test-ed', 'release' -Wait
-  Start-Sleep -Milliseconds 350
+  Start-Sleep -Milliseconds 1250
 }
 Start-Process $exe -ArgumentList '--test-ed', 'draw' | Out-Null
 Start-Sleep -Milliseconds 3200
@@ -355,6 +355,7 @@ if ($trace -match 'native frame=\d+ renderer=dcomp ') {
 } elseif ($trace -notmatch 'native frame=\d+ fallback=') { throw 'No native selection attempt' }
 if ($trace -notmatch 'editor open 640x380') { throw 'Editor did not open on the selected crop' }
 if ($env:GITHUB_ACTIONS -eq 'true' -and $trace -notmatch 'test_ed release: Windows stroke and lost release ok') { throw 'Lost mouse release in editor' }
+if ($env:GITHUB_ACTIONS -eq 'true' -and $trace -notmatch 'test_ed PNG fallback ok') { throw 'Editor PNG fallback failed' }
 if ($trace -match 'commit_error=|overlay rescue frame=|editor output .*failed=1') { throw 'Editor recovery triggered during normal use' }
 if ($trace -notmatch 'editor motion frame=[1-9]\d* stage=open result=ok [^\r\n]*worst_frame=\d+ over32=\d+') { throw 'Missing real editor opening animation' }
 if ($trace -match 'editor (output|ready|perf) frame=0\b') { throw 'Editor preparation leaked into a capture' }

@@ -1288,7 +1288,43 @@
     if (E.ann.width) x.drawImage(E.ann, V.x, V.y, c.width, c.height, 0, 0, c.width, c.height);
     return c;
   }
-  const png = c => new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('PNG не получился')), 'image/png'));
+  // Chromium may leave toBlob queued behind other work. Race the *encoding*
+  // only. One resolved blob reaches ed_put, even when both encoders succeed.
+  function png(c, job, frame) {
+    return new Promise((resolve, reject) => {
+      let done = false, retried = false;
+      const finish = b => {
+        if (done || job.cancelled) return;
+        done = true;
+        clearTimeout(job.retry);
+        if (b) resolve(b);
+        else reject(new Error('PNG не получился'));
+      };
+      const retry = async () => {
+        if (done || retried || job.cancelled || !window.OffscreenCanvas) return;
+        retried = true;
+        let out;
+        try {
+          RS.log(`editor png_fallback frame=${frame}`);
+          out = new OffscreenCanvas(c.width, c.height);
+          out.getContext('2d', { willReadFrequently: true }).drawImage(c, 0, 0);
+          finish(await out.convertToBlob({ type: 'image/png' }));
+        } catch {
+          // The original encode may still finish within this job's deadline.
+        } finally { if (out) out.width = 0; }
+      };
+      job.retry = setTimeout(retry, 750);
+      try {
+        c.toBlob(b => {
+          if (b || !window.OffscreenCanvas) finish(b);
+          else retry();
+        }, 'image/png');
+      } catch (error) {
+        if (window.OffscreenCanvas) retry();
+        else reject(error);
+      }
+    });
+  }
   async function sendPng(blob, action, hist, frame, job) {
     const meta = { action, hist, frame };
     const bytes = await blob.arrayBuffer();
@@ -1320,13 +1356,16 @@
         job.cancelled = true;
         reject(new Error('Нет ответа. Правки остались в редакторе'));
       };
-      timer = setTimeout(job.cancel, s.iw * s.ih > 4000000 ? 12000 : 4000);
     });
     try {
       RS.log(`editor output_start frame=${s.o.frame} action=${a} steps=${s.ops.length}`);
       c = composed || compose();
-      const data = await Promise.race([png(c), stop]);
+      const encoding = png(c, job, s.o.frame);
+      timer = setTimeout(job.cancel, c.width * c.height > 4000000 ? 12000 : 4000);
+      const data = await Promise.race([encoding, stop]);
       if (E !== s) return false;
+      clearTimeout(timer);
+      timer = setTimeout(job.cancel, c.width * c.height > 4000000 ? 12000 : 4000);
       const encoded = performance.now();
       const hist = E.ops.length > 0 && E.histVer !== E.ver;
       stage = 'native';
@@ -1346,6 +1385,7 @@
       return false;
     } finally {
       clearTimeout(timer);
+      clearTimeout(job.retry);
       if (c && !composed) c.width = 0;
       s.output = null;
       s.busy = false;
@@ -1456,6 +1496,17 @@
         return RS.log('test_ed release: incomplete recovery');
       undo();
       if (!E.ops.length) RS.log('test_ed release: Windows stroke and lost release ok');
+      // Only stall the disposable canvas. No clipboard or editor operation.
+      const sample = document.createElement('canvas');
+      sample.width = 3; sample.height = 2;
+      const ctx = sample.getContext('2d');
+      ctx.fillStyle = '#3399ff'; ctx.fillRect(0, 0, 3, 2);
+      sample.toBlob = () => {};
+      const check = await createImageBitmap(await png(sample, {}, 0));
+      ctx.clearRect(0, 0, 3, 2);
+      ctx.drawImage(check, 0, 0);
+      check.close();
+      if (ctx.getImageData(2, 1, 1, 1).data.join() === '51,153,255,255') RS.log('test_ed PNG fallback ok');
     } else if (cmd === 'draw') {
       setTool('brush'); setColor(COLORS[0]); await wait(250); await drag(wave(.3, 30));
       setTool('marker'); setColor(COLORS[2]); await wait(250); await drag([[.15, .55], [.35, .55], [.55, .56]]);

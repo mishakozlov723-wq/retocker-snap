@@ -273,9 +273,6 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
   let viewport = target.and_then(|r| editor_monitor(&bounds, r));
   let view = viewport.unwrap_or(cap::R { x: 0, y: 0, w: fw, h: fh });
   let (left, top) = (fx + view.x, fy + view.y);
-  // Hide a pending warm-up before moving the WebView onto a real monitor.
-  // The actual shot event also cancels the disposable DOM before ovl_ready.
-  finish_editor_prime();
   win::fit_selection(h(&OVL), RECT { left, top, right: left + view.w, bottom: top + view.h });
   if let Some(m) = viewport {
     payload["editorViewport"] = json!(m);
@@ -403,7 +400,7 @@ fn ovl_guard(app: AppHandle) {
       if want != thru {
         thru = want;
         // our own click-through: set_ignore_cursor_events rebuilds every window style and the overlay vanishes
-          win::set_clickthrough(ov, want);
+        win::overlay_passthrough(ov, want);
       }
       if vis {
         let stale = now_ms().saturating_sub(ALIVE.load(Ordering::SeqCst)) > 4000;
@@ -428,35 +425,6 @@ fn ovl_guard(app: AppHandle) {
   });
 }
 
-fn finish_editor_prime() {
-  if WARM.swap(false, Ordering::SeqCst) {
-    let ov = h(&OVL);
-    unsafe { let _ = ShowWindow(ov, SW_HIDE); }
-    win::set_clickthrough(ov, false);
-  }
-}
-
-// Called once by the loaded overlay, after its event listeners are ready.
-// The timer is a failsafe if the renderer is suspended or the event is lost.
-#[tauri::command]
-fn editor_prime(app: AppHandle) {
-  let handle = app.clone();
-  let _ = app.run_on_main_thread(move || {
-    if !native::supported("area") || SEQ.load(Ordering::SeqCst) != 0 || ACTIVE.load(Ordering::SeqCst) { return; }
-    let ov = h(&OVL);
-    if ov.0.is_null() || visible(ov) || WARM.swap(true, Ordering::SeqCst) { return; }
-    if ACTIVE.load(Ordering::SeqCst) || SEQ.load(Ordering::SeqCst) != 0 || !win::park_editor(ov) {
-      WARM.store(false, Ordering::SeqCst);
-      return;
-    }
-    let _ = handle.emit_to("ovl", "prime_editor", ());
-    std::thread::spawn(move || {
-      std::thread::sleep(Duration::from_millis(1500));
-      let _ = handle.run_on_main_thread(finish_editor_prime);
-    });
-  });
-}
-
 /// Warm only the empty, click-through WebView. Serialize both transitions on
 /// the window thread so the delayed cleanup can never hide a live selection.
 fn ovl_warm(app: AppHandle) {
@@ -466,7 +434,7 @@ fn ovl_warm(app: AppHandle) {
       let ov = h(&OVL);
       if ov.0.is_null() || SEQ.load(Ordering::SeqCst) != 0 || ACTIVE.load(Ordering::SeqCst) { return; }
       WARM.store(true, Ordering::SeqCst);
-      win::set_clickthrough(ov, true);
+      win::overlay_passthrough(ov, true);
       unsafe { let _ = ShowWindow(ov, SW_SHOWNOACTIVATE); }
     });
     std::thread::sleep(Duration::from_millis(300));
@@ -474,7 +442,7 @@ fn ovl_warm(app: AppHandle) {
       if !WARM.load(Ordering::SeqCst) { return; }
       let ov = h(&OVL);
       unsafe { let _ = ShowWindow(ov, SW_HIDE); }
-      win::set_clickthrough(ov, false);
+      win::overlay_passthrough(ov, false);
       WARM.store(false, Ordering::SeqCst);
     });
   });
@@ -727,16 +695,19 @@ fn ovl_ready(n: u64) {
     let show = std::time::Instant::now();
     let ov = h(&OVL);
     WARM.store(false, Ordering::SeqCst);
-    win::set_clickthrough(ov, false);
+    // Restore the original Tauri window, including after a legacy capsule.
+    // In the native flow this never writes a style or opens a second window.
+    win::overlay_passthrough(ov, false);
+    let layered = win::layered(ov);
     let presented = win::show_selection(ov);
     native::presented(n);
     if let Some((id, start, capture)) = SHOT_START.lock().unwrap_or_else(|e| e.into_inner()).take() {
       if id == n {
         let line = format!(
-          "ovl frame {n} capture_to_show_ms={} dib_reuse={} retried={} alloc_us={} blit_us={} show_us={} present_us={} focus_us={} focus_fallback={} focused={}",
+          "ovl frame {n} capture_to_show_ms={} dib_reuse={} retried={} alloc_us={} blit_us={} show_us={} present_us={} focus_us={} focus_fallback={} focused={} layered={}",
           start.elapsed().as_millis(), u8::from(capture.reused), u8::from(capture.retried),
           capture.alloc_us, capture.blit_us, show.elapsed().as_micros(), presented.present_us, presented.focus_us,
-          u8::from(presented.fallback), u8::from(presented.focused)
+          u8::from(presented.fallback), u8::from(presented.focused), u8::from(layered)
         );
         tauri::async_runtime::spawn_blocking(move || logx::log(&line));
       }
@@ -1032,7 +1003,7 @@ async fn stroke_after_edit(app: AppHandle, n: u64, r: Rect, changed: bool, copie
       }
       other => {
         ALIVE.store(now_ms(), Ordering::SeqCst);
-        win::set_clickthrough(ov, false);
+        win::overlay_passthrough(ov, false);
         unsafe { let _ = ShowWindow(ov, SW_SHOWNOACTIVATE); }
         win::keep_on_top(ov);
         other.map(|_| "edit".into()).map_err(|e| e.to_string())
@@ -1353,7 +1324,7 @@ fn run_app(ctx: tauri::Context<tauri::Wry>, autostarted: bool) {
     .invoke_handler(tauri::generate_handler![
       ovl_ready, pixels::ovl_pixels, ovl_hide, ovl_alive, ovl_pass, ovl_focus, shot_do, card_hide, cfg_get, cfg_set, hk_record, set_paused, snap_now, hist_list, hist_del, hist_clear, hist_copy,
       hist_text, hist_save, hist_open, hist_edit, copy_text, open_path, open_save_dir, default_save_dir, name_preview, groq_test, show_settings, quit,
-      app_info, upd_check, upd_install, autostart, open_url, open_logs, log, win_ctl, editor_prime, editor_memory, ed_put, stroke_after_edit
+      app_info, upd_check, upd_install, autostart, open_url, open_logs, log, win_ctl, editor_memory, ed_put, stroke_after_edit
     ])
     .setup(move |app| {
       let hnd = app.handle().clone();
@@ -1390,6 +1361,7 @@ fn run_app(ctx: tauri::Context<tauri::Wry>, autostarted: bool) {
         .additional_browser_args(ARGS)
         .build()?;
       if let Ok(hw) = ovl.hwnd() {
+        win::remember_overlay_style(hw);
         OVL.store(hw.0 as isize, Ordering::SeqCst);
         win::prepare_selection(hw);
         win::place(hw, RECT { left: v.x, top: v.y, right: v.x + v.w, bottom: v.y + v.h });

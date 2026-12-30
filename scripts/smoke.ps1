@@ -180,6 +180,7 @@ if ($env:GITHUB_ACTIONS -eq 'true') {
   [void][W]::SetCursorPos($cx - 80, $cy)
   Start-Sleep -Milliseconds 100
   if ([W]::GetForegroundWindow() -ne $ed) { throw 'Editor does not have foreground focus' }
+  Shot "41a-before-brush"
   try {
     [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
     foreach ($dx in 0..20) {
@@ -188,8 +189,32 @@ if ($env:GITHUB_ACTIONS -eq 'true') {
     }
   } finally { [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
   Start-Sleep -Milliseconds 350
+  # JS can finish a complete stroke while Windows still shows an old frame.
+  # Compare pixels from the displayed desktop, including the undo below.
+  Shot "41b-after-brush"
   Start-Process $exe -ArgumentList '--test-ed', 'release' -Wait
   Start-Sleep -Milliseconds 1250
+  Shot "41c-after-undo"
+  $a = [Drawing.Bitmap]::new((Resolve-Path 'shots/41a-before-brush.png').Path)
+  $b = [Drawing.Bitmap]::new((Resolve-Path 'shots/41b-after-brush.png').Path)
+  $c = [Drawing.Bitmap]::new((Resolve-Path 'shots/41c-after-undo.png').Path)
+  $marked = 0
+  $restored = 0
+  try {
+    for ($x = $cx-67; $x -lt $cx+67; $x++) {
+      for ($y = $cy-8; $y -lt $cy+28; $y++) {
+        $p0 = $a.GetPixel($x,$y)
+        $p1 = $b.GetPixel($x,$y)
+        if ($p1.R -lt 210 -or $p1.G -gt 140 -or $p1.B -gt 140) { continue }
+        if ([Math]::Abs($p0.R-$p1.R)+[Math]::Abs($p0.G-$p1.G)+[Math]::Abs($p0.B-$p1.B) -lt 65) { continue }
+        $marked++
+        $p2 = $c.GetPixel($x,$y)
+        if ([Math]::Abs($p0.R-$p2.R)+[Math]::Abs($p0.G-$p2.G)+[Math]::Abs($p0.B-$p2.B) -lt 25) { $restored++ }
+      }
+    }
+  } finally { $a.Dispose(); $b.Dispose(); $c.Dispose() }
+  Log "editor: on-screen stroke pixels=$marked restored=$restored"
+  if ($marked -lt 48 -or $restored -lt $marked * .8) { throw 'Editor stopped presenting the brush or undo to Windows' }
 }
 Start-Process $exe -ArgumentList '--test-ed', 'draw' | Out-Null
 Start-Sleep -Milliseconds 3200
@@ -354,6 +379,7 @@ if ($trace -match 'native frame=\d+ renderer=dcomp ') {
   } finally { $before.Dispose(); $after.Dispose() }
 } elseif ($trace -notmatch 'native frame=\d+ fallback=') { throw 'No native selection attempt' }
 if ($trace -notmatch 'editor open 640x380') { throw 'Editor did not open on the selected crop' }
+if ($trace -match 'editor prime frame=' -or $trace -notmatch 'ovl frame \d+ capture_to_show_ms=[^\r\n]+layered=0') { throw 'Expected native WebView presentation' }
 if ($env:GITHUB_ACTIONS -eq 'true' -and $trace -notmatch 'test_ed release: Windows stroke and lost release ok') { throw 'Lost mouse release in editor' }
 if ($env:GITHUB_ACTIONS -eq 'true' -and $trace -notmatch 'test_ed PNG fallback ok') { throw 'Editor PNG fallback failed' }
 if ($trace -match 'commit_error=|overlay rescue frame=|editor output .*failed=1') { throw 'Editor recovery triggered during normal use' }

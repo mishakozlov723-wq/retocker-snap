@@ -46,35 +46,22 @@
   ED.heartbeat = async frame => {
     const s = E, d = s?.drag;
     const check = d?.mouse && d.trusted && s.o.frame === frame;
-    if (s && !s.o.prime && s.o.frame === frame && ++s.pulses % 5 === 0) {
-      RS.log(`editor status frame=${frame} stage=${s.stage} drag=${d?.k || '-'} busy=${+s.busy} steps=${s.ops.length} frames=${s.perf.n} over32=${s.perf.slow}`);
+    if (s && !s.pulsePending) {
+      s.pulsePending = true;
+      requestAnimationFrame(() => { s.pulsePending = false; s.paintPulses++; });
+    }
+    if (s && s.o.frame === frame && ++s.pulses % 5 === 0) {
+      RS.log(`editor status frame=${frame} stage=${s.stage} drag=${d?.k || '-'} busy=${+s.busy} steps=${s.ops.length} frames=${s.perf.n} over32=${s.perf.slow} inputs=${s.inputs} focus=${+document.hasFocus()} visible=${+!document.hidden} paint=${s.paintPulses}/${s.pulses}`);
     }
     const held = await RS.invoke('ovl_alive', { mouse: check ? frame : null }).catch(() => null);
     if (check && held === false && E === s && s.drag === d) finishInput('outside');
   };
-  ED.isOpen = () => !!E && !E.o.prime;
+  ED.isOpen = () => !!E;
   ED.edited = () => last;
   ED.reset = () => { last = null; };
   ED.put = a => last ? sendPng(last.blob, a, false, null) : Promise.reject('нет правок');
   ED.abort = () => { if (!E) return; const d = E.done; kill(); d(null); };
-  // Use exactly the editor's canvas, clipping, shadow and font paths once
-  // in the parked WebView. No desktop data, user settings or output actions.
-  ED.prime = () => {
-    if (E) return;
-    const surface = document.createElement('canvas');
-    surface.width = 512; surface.height = 192;
-    const ctx = surface.getContext('2d', { alpha: false, willReadFrequently: true });
-    if (!ctx) return;
-    ctx.fillStyle = '#303036'; ctx.fillRect(0, 0, surface.width, surface.height);
-    const dpr = devicePixelRatio || 1, m = { x: 0, y: 0, w: 1280 / dpr, h: 720 / dpr };
-    const T = { x: m.w * .4, y: m.h * .42, w: 49, h: 34 };
-    const done = ED.open({ prime: true, frame: 0, surface, T, r: T, mons: [m], dpr,
-      px: { x: 0, y: 0, w: surface.width, h: surface.height } });
-    const timer = setTimeout(() => { if (E?.o.surface === surface) ED.abort(); }, 1050);
-    done.finally(() => { clearTimeout(timer); surface.width = 0; });
-  };
   ED.open = o => new Promise(done => {
-    if (E?.o.prime && !o.prime) ED.abort();
     if (E) return done(null);
     build(o, done).catch(() => {
       if (E?.done !== done) return;
@@ -137,8 +124,7 @@
     finally { active = false; clearTimeout(timer); s.cancelMotion = null; }
     if (E !== s) return;
     if (result !== 'ok') update(1);
-    const label = s.o.prime ? 'editor prime' : 'editor motion';
-    RS.log(`${label} frame=${s.o.frame} stage=${stage} result=${result} ms=${ms(performance.now() - start)} frames=${frames} max_gap_ms=${ms(gap)} worst_frame=${worstFrame} over32=${over32}`);
+    RS.log(`editor motion frame=${s.o.frame} stage=${stage} result=${result} ms=${ms(performance.now() - start)} frames=${frames} max_gap_ms=${ms(gap)} worst_frame=${worstFrame} over32=${over32}`);
   }
 
   // ---------------- helpers for looks
@@ -259,7 +245,7 @@
   async function build(o, done) {
     const c = o.cfg || {};
     const s = E = {
-      stage: 'prepare', start: performance.now(), blurLimit: 1, inputs: 0, pulses: 0,
+      stage: 'prepare', start: performance.now(), blurLimit: 1, inputs: 0, pulses: 0, paintPulses: 0,
       perf: { n: 0, wait: [], maxWait: 0, slow: 0, maxDraw: 0, maxCommit: 0 },
       o, done, ops: [], redo: [], ver: 0, copied: 0, saved: false, histVer: 0, busy: false, closing: false, ui: false,
       drag: null, tx: null, hideText: -1, pv: null, seli: -1, raf: 0, bc: new Map(),
@@ -273,10 +259,8 @@
       RS.log(`editor frame=${o.frame} open_timeout stage=${s.stage} ms=${elapsed(s)}`);
       ED.abort();
     }, 3500);
-    if (!o.prime) {
-      memory(s);
-      s.memoryTimer = setInterval(() => memory(s), 5000);
-    }
+    memory(s);
+    s.memoryTimer = setInterval(() => memory(s), 5000);
     E.m = monitor(o);
     E.V = { x: 0, y: 0, w: E.iw, h: E.ih };
     const root = E.root = $e('div', 'ed', document.body);
@@ -347,7 +331,7 @@
     place(E.V, E.lay);
     setTool(E.tool, true); setColor(E.color, false, true); setSize(E.tool === 'text' ? E.fs : E.sz, true);
     updUndo(true);
-    if (!o.prime) RS.log(`editor open ${E.iw}x${E.ih}, view ${Math.round(E.lay.x)},${Math.round(E.lay.y)},${Math.round(E.lay.w)},${Math.round(E.lay.h)}`);
+    RS.log(`editor open ${E.iw}x${E.ih}, view ${Math.round(E.lay.x)},${Math.round(E.lay.y)},${Math.round(E.lay.w)},${Math.round(E.lay.h)}`);
     if (o.thumb) o.thumb.style.visibility = 'hidden';
     gh.style.visibility = '';
     RS.anim(bg, { opacity: 1 }, { duration: .3, ease: [.3, 0, .2, 1] });
@@ -367,7 +351,7 @@
     clearTimeout(s.openTimer);
     s.stage = 'ready'; E.ui = true;
     const total = ms(performance.now() - (o.started ?? s.start));
-    if (!o.prime) RS.log(`editor ready frame=${o.frame} open_ms=${elapsed(s)} total_ms=${total} buffers_mb=${bufferMB(s)} reuse=${+!!exact}`);
+    RS.log(`editor ready frame=${o.frame} open_ms=${elapsed(s)} total_ms=${total} buffers_mb=${bufferMB(s)} reuse=${+!!exact}`);
     fadeIn(E.opt);
     setTimeout(() => { if (E === s && s.ui) fadeIn(s.bar); }, 45);
     ringShow();
@@ -938,7 +922,7 @@
   // of hit testing, including releases over the toolbar or on another monitor.
   function beginInput(e) {
     const s = E;
-    if (!s || s.o.prime || s.drag || (e.isTrusted && !e.isPrimary)) return;
+    if (!s || s.drag || (e.isTrusted && !e.isPrimary)) return;
     down(e);
     if (E !== s || !s.drag) return;
     const d = s.drag;
@@ -1456,7 +1440,7 @@
     const p = E.perf;
     p.wait.sort((a, b) => a - b);
     const p95 = p.wait[Math.ceil(.95 * p.wait.length) - 1] || 0;
-    if (!E.o.prime) RS.log(`editor perf frame=${E.o.frame} frames=${p.n} wait_p95_ms=${ms(p95)} wait_max_ms=${ms(p.maxWait)} draw_max_ms=${ms(p.maxDraw)} commit_max_ms=${ms(p.maxCommit)} over32=${p.slow} min_free_mb=${E.minFree ?? -1} inputs=${E.inputs}`);
+    RS.log(`editor perf frame=${E.o.frame} frames=${p.n} wait_p95_ms=${ms(p95)} wait_max_ms=${ms(p.maxWait)} draw_max_ms=${ms(p.maxDraw)} commit_max_ms=${ms(p.maxCommit)} over32=${p.slow} min_free_mb=${E.minFree ?? -1} inputs=${E.inputs}`);
     trimBlur(E, 0);
     if (E.o.thumb) E.o.thumb.style.visibility = '';
     const s = E;

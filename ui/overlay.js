@@ -9,14 +9,6 @@
 
   // a page that cannot draw the frame closes itself instead of showing an empty window over the screen
   let lastFrame = 0;
-  // The host first verifies the window is entirely outside the desktop.
-  // A real shot always wins, including during WebView startup.
-  RS.listen('prime_editor', () => {
-    if (!lastFrame && !D && state === 'off') ED.prime();
-  });
-  setTimeout(() => {
-    if (!lastFrame && !D && state === 'off') RS.invoke('editor_prime').catch(() => {});
-  }, 900);
   RS.listen('shot', e => {
     const d = e.payload;
     if (d.n <= lastFrame) return; // a delayed delivery or watchdog retry

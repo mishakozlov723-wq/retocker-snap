@@ -58,6 +58,47 @@ pub fn set_clickthrough(h: HWND, on: bool) {
   }
 }
 
+// Only the fallback capsule needs click-through on the WebView. A layered
+// HWND changes how WebView2 presents pixels even after WS_EX_TRANSPARENT
+// has been removed. Restore just those two bits, preserving independent
+// changes such as activation, z-order and the native Stroke window.
+static OVERLAY_FLAGS: AtomicIsize = AtomicIsize::new(0);
+const PASS_FLAGS: isize = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+
+pub fn remember_overlay_style(h: HWND) {
+  let flags = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) };
+  OVERLAY_FLAGS.store(flags & PASS_FLAGS, Ordering::SeqCst);
+}
+
+fn overlay_flags(current: isize, initial: isize, pass: bool) -> isize {
+  (current & !PASS_FLAGS) | if pass { PASS_FLAGS } else { initial & PASS_FLAGS }
+}
+
+pub fn overlay_passthrough(h: HWND, pass: bool) {
+  unsafe {
+    let old = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    let new = overlay_flags(old, OVERLAY_FLAGS.load(Ordering::SeqCst), pass);
+    if new != old { SetWindowLongPtrW(h, GWL_EXSTYLE, new); }
+  }
+}
+
+pub fn layered(h: HWND) -> bool {
+  unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_LAYERED.0 as isize != 0 }
+}
+
+#[test]
+fn overlay_round_trip_preserves_the_original_surface() {
+  let original = 0x00040118;
+  let active = WS_EX_NOACTIVATE.0 as isize;
+  assert_eq!(overlay_flags(0x000c0118, original, false), original);
+  for initial in [original, original | WS_EX_LAYERED.0 as isize] {
+    assert_eq!(overlay_flags(initial, initial, false), initial);
+    let passing = overlay_flags(initial, initial, true);
+    assert_eq!(passing & PASS_FLAGS, PASS_FLAGS);
+    assert_eq!(overlay_flags(passing | active, initial, false), initial | active);
+  }
+}
+
 /// keep the overlay above other always-on-top windows (the taskbar sometimes jumps over it)
 pub fn keep_on_top(h: HWND) {
   unsafe {
@@ -93,24 +134,6 @@ pub fn fit_selection(h: HWND, bounds: RECT) {
   let mut current = RECT::default();
   if unsafe { GetWindowRect(h, &mut current) }.is_err() || current != bounds {
     place(h, bounds);
-  }
-}
-
-// Prime WebView2 without touching the visible desktop. Only allow the test
-// frame to be rendered if Windows accepted the off-screen placement.
-pub fn park_editor(h: HWND) -> bool {
-  let v = crate::cap::virtual_screen();
-  let mut r = RECT::default();
-  let x = v.x + v.w + 64;
-  unsafe {
-    if SetWindowPos(h, None, x, v.y, 1280, 720, SWP_NOZORDER | SWP_NOACTIVATE).is_err()
-      || GetWindowRect(h, &mut r).is_err() || r.left < x { return false; }
-    set_clickthrough(h, true);
-    let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-    if GetWindowRect(h, &mut r).is_ok() && r.left >= x && IsWindowVisible(h).as_bool() { return true; }
-    let _ = ShowWindow(h, SW_HIDE);
-    set_clickthrough(h, false);
-    false
   }
 }
 

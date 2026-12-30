@@ -43,6 +43,15 @@
   let last = null;   // last encoded image for the fallback overlay's copy/save buttons
   const ED = window.ED = {};
   ED.monitor = monitor;
+  ED.heartbeat = async frame => {
+    const s = E, d = s?.drag;
+    const check = d?.mouse && d.trusted && s.o.frame === frame;
+    if (s && !s.o.prime && s.o.frame === frame && ++s.pulses % 5 === 0) {
+      RS.log(`editor status frame=${frame} stage=${s.stage} drag=${d?.k || '-'} busy=${+s.busy} steps=${s.ops.length} frames=${s.perf.n} over32=${s.perf.slow}`);
+    }
+    const held = await RS.invoke('ovl_alive', { mouse: check ? frame : null }).catch(() => null);
+    if (check && held === false && E === s && s.drag === d) finishInput('outside');
+  };
   ED.isOpen = () => !!E && !E.o.prime;
   ED.edited = () => last;
   ED.reset = () => { last = null; };
@@ -250,7 +259,7 @@
   async function build(o, done) {
     const c = o.cfg || {};
     const s = E = {
-      stage: 'prepare', start: performance.now(), blurLimit: 1,
+      stage: 'prepare', start: performance.now(), blurLimit: 1, inputs: 0, pulses: 0,
       perf: { n: 0, wait: [], maxWait: 0, slow: 0, maxDraw: 0, maxCommit: 0 },
       o, done, ops: [], redo: [], ver: 0, copied: 0, saved: false, histVer: 0, busy: false, closing: false, ui: false,
       drag: null, tx: null, hideText: -1, pv: null, seli: -1, raf: 0, bc: new Map(),
@@ -307,10 +316,9 @@
     E.lps = document.createElement('canvas'); E.lps.width = E.lps.height = LPN;
     buildOpt(root); buildBar(root);
     E.tip = $e('div', 'edtip', root); E.toast = $e('div', 'edtoast', root);
-    v.addEventListener('pointerdown', down);
+    v.addEventListener('pointerdown', beginInput);
     v.addEventListener('pointermove', move);
-    v.addEventListener('pointerup', up);
-    v.addEventListener('lostpointercapture', up);
+    v.addEventListener('lostpointercapture', endPointer);
     v.addEventListener('pointerenter', () => { E.inView = true; ringShow(); });
     v.addEventListener('pointerleave', () => { E.inView = false; ringShow(); });
     // the ghost the shot flows in
@@ -926,6 +934,53 @@
   }
 
   // ---------------- pointer
+  // Capture is best-effort in WebView2. Keep the end of the gesture independent
+  // of hit testing, including releases over the toolbar or on another monitor.
+  function beginInput(e) {
+    const s = E;
+    if (!s || s.o.prime || s.drag || (e.isTrusted && !e.isPrimary)) return;
+    down(e);
+    if (E !== s || !s.drag) return;
+    const d = s.drag;
+    d.id = e.pointerId; d.mouse = e.pointerType === 'mouse'; d.trusted = e.isTrusted;
+    if (d.k === 'path') d.box = s.view.getBoundingClientRect();
+    d.started = performance.now();
+    if (!s.inputs++) RS.log(`editor input frame=${s.o.frame} begin=${d.k} captured=${+s.view.hasPointerCapture(e.pointerId)}`);
+  }
+  function finishInput(reason) {
+    const s = E, d = s?.drag;
+    if (!d) return;
+    const normal = reason === 'pointerup';
+    // Clear drag before releasing capture. A late lostpointercapture or mouseup
+    // must not commit the same stroke twice.
+    try { up(!normal); }
+    catch (err) {
+      RS.log(`editor input frame=${s.o.frame} commit_error=${err?.name || 'unknown'}`);
+      if (E === s) { s.drag = null; s.pv = null; toast('Не удалось завершить действие', false); }
+    } finally {
+      if (!normal && s.view.hasPointerCapture(d.id)) {
+        try { s.view.releasePointerCapture(d.id); } catch {}
+      }
+    }
+    if (!normal || s.inputs === 1) RS.log(`editor input frame=${s.o.frame} end=${reason} kind=${d.k} duration_ms=${ms(performance.now()-d.started)} steps=${s.ops.length}`);
+  }
+  function endPointer(e) {
+    if (E?.drag?.id === e.pointerId && (e.type !== 'pointerup' || !(e.buttons & 1))) finishInput(e.type);
+  }
+  addEventListener('pointerup', endPointer, true);
+  addEventListener('pointercancel', endPointer, true);
+  addEventListener('mouseup', e => { if (e.button === 0 && E?.drag?.mouse) finishInput('mouseup'); }, true);
+  addEventListener('pointermove', e => {
+    const d = E?.drag;
+    if (d?.mouse && e.pointerId === d.id && !(e.buttons & 1)) finishInput('released');
+  }, true);
+  addEventListener('pointerdown', e => {
+    const d = E?.drag;
+    if (d && e.button === 0 && d.id === e.pointerId) finishInput('next_down');
+  }, true);
+  addEventListener('blur', () => finishInput('blur'));
+  addEventListener('resize', () => { if (E?.drag) E.drag.box = null; });
+
   function down(e) {
     if (!E || !E.ui || E.anim || E.busy || E.drag || e.button !== 0) return;
     clearTimeout(E.scratchTimer);
@@ -970,9 +1025,10 @@
       }
       return;
     }
+    if (e.pointerId !== d.id) return;
     if (d.k === 'path') {
-      const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
-      const box = E.view.getBoundingClientRect(), n = d.op.pts.length;
+      const evs = e.getCoalescedEvents?.() || [];
+      const box = d.box ??= E.view.getBoundingClientRect(), n = d.op.pts.length;
       for (const q of (evs.length ? evs : [e])) {
         const p = toImg(q, box), z = d.op.pts[d.op.pts.length - 1];
         if (Math.hypot(p[0] - z[0], p[1] - z[1]) * E.lay.k >= 1.2) d.op.pts.push(p);
@@ -996,7 +1052,7 @@
     }
     if (d.k === 'crop') return cropMove(p);
   }
-  function up(e) {
+  function up(interrupted) {
     if (!E) return;
     const d = E.drag; if (!d) return;
     E.drag = null;
@@ -1014,8 +1070,8 @@
       const v = E.pv; E.pv = null;
       if (d.moved && v) push({ t: 'set', i: v.i, p: v.p });
       renderAnn(); placeSel();
-      if (d.k === 'mvtext' && !d.moved) openText(null, d.i);
-    } else if (d.k === 'newtext') openText(d.p0);
+      if (!interrupted && d.k === 'mvtext' && !d.moved) openText(null, d.i);
+    } else if (!interrupted && d.k === 'newtext') openText(d.p0);
     E.perf.maxCommit = Math.max(E.perf.maxCommit, performance.now() - start);
   }
   function constrain(op) {
@@ -1198,6 +1254,7 @@
       RS.log(`editor frame=${E.o.frame} cancelled stage=${E.stage} ms=${elapsed(E)}`);
       return ED.abort();
     }
+    if (E.drag && (k === 'Escape' || k === 'Enter' || (ctrl && (c === 'KeyC' || c === 'KeyS')))) finishInput('key');
     if (E.tx) {
       if (k === 'Escape' || (k === 'Enter' && !e.shiftKey)) { e.preventDefault(); commitText(); }
       return;
@@ -1232,19 +1289,22 @@
     return c;
   }
   const png = c => new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('PNG не получился')), 'image/png'));
-  async function sendPng(blob, action, hist, frame) {
+  async function sendPng(blob, action, hist, frame, job) {
     const meta = { action, hist, frame };
-    const result = await window.__TAURI__.core.invoke('ed_put', await blob.arrayBuffer(), {
+    const bytes = await blob.arrayBuffer();
+    if (job?.cancelled) return;
+    const result = await window.__TAURI__.core.invoke('ed_put', bytes, {
       headers: { 'x-snap-output': JSON.stringify(meta) }
     });
     // Rust returns null only before any side effects on a JSON-only bridge.
-    if (result !== null) return 'binary';
+    if (result !== null || job?.cancelled) return 'binary';
     const data = await new Promise((res, rej) => {
       const r = new FileReader();
       r.onload = () => res(String(r.result).split(',')[1] || '');
       r.onerror = () => rej(r.error);
       r.readAsDataURL(blob);
     });
+    if (job?.cancelled) return;
     await RS.invoke('ed_put', { ...meta, png: data });
     return 'json';
   }
@@ -1252,37 +1312,56 @@
     if (!E || E.busy || E.drag || !E.src) return false;
     if (E.tx) commitText();
     const s = E, start = performance.now();
-    E.busy = true;
-    let c;
+    s.busy = true;
+    let c, timer, ok = false, stage = 'png';
+    const job = s.output = { cancelled: false };
+    const stop = new Promise((_, reject) => {
+      job.cancel = () => {
+        job.cancelled = true;
+        reject(new Error('Нет ответа. Правки остались в редакторе'));
+      };
+      timer = setTimeout(job.cancel, s.iw * s.ih > 4000000 ? 12000 : 4000);
+    });
     try {
+      RS.log(`editor output_start frame=${s.o.frame} action=${a} steps=${s.ops.length}`);
       c = composed || compose();
-      const data = await png(c);
+      const data = await Promise.race([png(c), stop]);
       if (E !== s) return false;
       const encoded = performance.now();
       const hist = E.ops.length > 0 && E.histVer !== E.ver;
-      const path = await sendPng(data, a, hist, E.ops.length ? E.o.nativeFrame : null);
+      stage = 'native';
+      const path = await Promise.race([sendPng(data, a, hist, E.ops.length ? E.o.nativeFrame : null, job), stop]);
       if (E !== s) return false;
       RS.log(`editor output frame=${s.o.frame} action=${a} path=${path} encode_ms=${ms(encoded - start)} native_ms=${ms(performance.now() - encoded)}`);
       if (hist) E.histVer = E.ver;
       if (E.ops.length && !E.o.src) last = { blob: data, w: c.width, h: c.height };
       if (a === 'copy') E.copied = E.ver; else E.saved = true;
       if (E.ui) toast(a === 'copy' ? 'Скопировано' : 'Сохранено', true);
+      ok = true;
       return true;
     } catch (err) {
       const m = String(err && err.message || err || 'Не получилось');
-      RS.log(`editor output frame=${s.o.frame} action=${a} failed=1`);
+      RS.log(`editor output frame=${s.o.frame} action=${a} failed=1 stage=${stage} cancelled=${+job.cancelled}`);
       if (E === s) toast(m.slice(0, 60), false);
       return false;
     } finally {
+      clearTimeout(timer);
       if (c && !composed) c.width = 0;
-      if (E === s) E.busy = false;
+      s.output = null;
+      s.busy = false;
+      const why = s.pendingClose; s.pendingClose = null;
+      if (E === s && ok && why && !composed) close(why);
     }
   }
   async function close(why) {
-    if (!E || E.closing || E.busy) return;
+    if (!E || E.closing) return;
+    if (E.busy) {
+      E.pendingClose = why;
+      return;
+    }
     if (E.anim) { E.pend = why; return; }
+    if (E.drag) finishInput('close');
     if (E.tx) commitText();
-    if (E.drag) return;
     if (E.pv) commitPv();
     select(-1);
     const s = E, edited = E.ops.length > 0;
@@ -1328,6 +1407,7 @@
     if (E.raf) cancelAnimationFrame(E.raf);
     if (E.lpRaf) cancelAnimationFrame(E.lpRaf);
     E.cancelMotion?.();
+    E.output?.cancel();
     clearTimeout(E.openTimer);
     clearInterval(E.memoryTimer);
     clearTimeout(E.scratchTimer);
@@ -1336,7 +1416,7 @@
     const p = E.perf;
     p.wait.sort((a, b) => a - b);
     const p95 = p.wait[Math.ceil(.95 * p.wait.length) - 1] || 0;
-    if (!E.o.prime) RS.log(`editor perf frame=${E.o.frame} frames=${p.n} wait_p95_ms=${ms(p95)} wait_max_ms=${ms(p.maxWait)} draw_max_ms=${ms(p.maxDraw)} commit_max_ms=${ms(p.maxCommit)} over32=${p.slow} min_free_mb=${E.minFree ?? -1}`);
+    if (!E.o.prime) RS.log(`editor perf frame=${E.o.frame} frames=${p.n} wait_p95_ms=${ms(p95)} wait_max_ms=${ms(p.maxWait)} draw_max_ms=${ms(p.maxDraw)} commit_max_ms=${ms(p.maxCommit)} over32=${p.slow} min_free_mb=${E.minFree ?? -1} inputs=${E.inputs}`);
     trimBlur(E, 0);
     if (E.o.thumb) E.o.thumb.style.visibility = '';
     const s = E;
@@ -1362,7 +1442,21 @@
       await wait(60);
     };
     const wave = (y0, n) => Array.from({ length: n }, (_, i) => [.12 + .5 * i / (n - 1), y0 + .06 * Math.sin(i / 3)]);
-    if (cmd === 'draw') {
+    if (cmd === 'release') {
+      // The Windows smoke test first draws a real stroke. Now drop the
+      // next release and verify that leaving the view ends that stroke once.
+      if (E.drag || E.ops.length !== 1 || E.ops[0].tool !== 'brush' || E.ops[0].pts.length < 2)
+        return RS.log('test_ed release: missing Windows stroke');
+      undo();
+      fire('pointerdown', .35, .35, { pointerType: 'mouse' });
+      fire('pointermove', .55, .50, { pointerType: 'mouse' });
+      fire('pointermove', .90, .95, { pointerType: 'mouse', buttons: 0 }, document.body);
+      fire('pointerup', .90, .95, { pointerType: 'mouse' });
+      if (E.drag || E.ops.length !== 1 || E.ops[0].pts.length !== 2)
+        return RS.log('test_ed release: incomplete recovery');
+      undo();
+      if (!E.ops.length) RS.log('test_ed release: Windows stroke and lost release ok');
+    } else if (cmd === 'draw') {
       setTool('brush'); setColor(COLORS[0]); await wait(250); await drag(wave(.3, 30));
       setTool('marker'); setColor(COLORS[2]); await wait(250); await drag([[.15, .55], [.35, .55], [.55, .56]]);
       setTool('rect'); setColor(COLORS[4]); await wait(250); await drag([[.6, .2], [.7, .3], [.85, .45]]);

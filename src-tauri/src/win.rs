@@ -167,6 +167,23 @@ pub fn lbutton() -> bool {
   unsafe { GetAsyncKeyState(0x01) as u16 & 0x8000 != 0 }
 }
 
+pub fn primary_down() -> bool {
+  unsafe {
+    let primary = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { 0x02 } else { 0x01 };
+    GetAsyncKeyState(primary) as u16 & 0x8000 != 0
+  }
+}
+
+// Only queried for Snap's own active, visible overlay.
+pub fn escape_held() -> bool {
+  unsafe { GetAsyncKeyState(0x1B) as u16 & 0x8000 != 0 }
+}
+
+pub fn dismiss_overlay(h: HWND) {
+  // Never wait on WebView2 IPC or a synchronous cross-thread ShowWindow.
+  unsafe { let _ = ShowWindowAsync(h, SW_HIDE); }
+}
+
 fn pid_of(h: HWND) -> u32 {
   let mut pid = 0u32;
   unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };

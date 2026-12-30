@@ -14,6 +14,8 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
 }
 "@
@@ -165,6 +167,30 @@ for ($k = 0; $k -lt 14; $k++) { Shot ("41e-{0:D2}" -f $k) }
 Log "editor open burst: 14 frames in $([math]::Round(((Get-Date) - $t0).TotalMilliseconds)) ms"
 Start-Sleep -Milliseconds 500
 Shot "41-editor"
+# On the isolated CI desktop, use the actual Windows mouse path before the
+# deterministic DOM test. Refuse to inject a press into another window.
+if ($env:GITHUB_ACTIONS -eq 'true') {
+  $ed = [W]::FindWindow([NullString]::Value, 'Retocker Snap — выделение')
+  $owner = [uint32]0
+  [void][W]::GetWindowThreadProcessId($ed, [ref]$owner)
+  $bounds = [W+RECT]::new()
+  if ($owner -ne $p.Id -or ![W]::IsWindowVisible($ed) -or ![W]::GetWindowRect($ed, [ref]$bounds)) { throw 'Editor window not visible' }
+  $cx = [int](($bounds.R + $bounds.L) / 2)
+  $cy = [int](($bounds.B + $bounds.T) / 2)
+  [void][W]::SetCursorPos($cx - 80, $cy)
+  Start-Sleep -Milliseconds 100
+  if ([W]::GetForegroundWindow() -ne $ed) { throw 'Editor does not have foreground focus' }
+  try {
+    [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    foreach ($dx in 0..20) {
+      [void][W]::SetCursorPos(($cx - 80 + 8*$dx), ($cy + $dx))
+      Start-Sleep -Milliseconds 15
+    }
+  } finally { [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+  Start-Sleep -Milliseconds 350
+  Start-Process $exe -ArgumentList '--test-ed', 'release' -Wait
+  Start-Sleep -Milliseconds 350
+}
 Start-Process $exe -ArgumentList '--test-ed', 'draw' | Out-Null
 Start-Sleep -Milliseconds 3200
 Shot "42-editor-draw"
@@ -328,6 +354,8 @@ if ($trace -match 'native frame=\d+ renderer=dcomp ') {
   } finally { $before.Dispose(); $after.Dispose() }
 } elseif ($trace -notmatch 'native frame=\d+ fallback=') { throw 'No native selection attempt' }
 if ($trace -notmatch 'editor open 640x380') { throw 'Editor did not open on the selected crop' }
+if ($env:GITHUB_ACTIONS -eq 'true' -and $trace -notmatch 'test_ed release: Windows stroke and lost release ok') { throw 'Lost mouse release in editor' }
+if ($trace -match 'commit_error=|overlay rescue frame=|editor output .*failed=1') { throw 'Editor recovery triggered during normal use' }
 if ($trace -notmatch 'editor motion frame=[1-9]\d* stage=open result=ok [^\r\n]*worst_frame=\d+ over32=\d+') { throw 'Missing real editor opening animation' }
 if ($trace -match 'editor (output|ready|perf) frame=0\b') { throw 'Editor preparation leaked into a capture' }
 if ($trace -notmatch 'editor ready frame=\d+ open_ms=[\d.]+ total_ms=[\d.]+ buffers_mb=') { throw 'Editor did not reveal the canvas' }

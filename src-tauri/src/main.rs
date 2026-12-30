@@ -323,8 +323,13 @@ static ALIVE: AtomicU64 = AtomicU64::new(0);
 static PASS: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
 
 #[tauri::command]
-fn ovl_alive() {
+fn ovl_alive(mouse: Option<u64>) -> Option<bool> {
   ALIVE.store(now_ms(), Ordering::SeqCst);
+  // Only for a real mouse gesture inside this particular foreground editor.
+  // No global mouse monitor. A release outside the WebView can reach neither
+  // pointerup nor lostpointercapture.
+  mouse.filter(|&n| n != 0 && n == SEQ.load(Ordering::SeqCst)
+    && ACTIVE.load(Ordering::SeqCst) && win::is_front(h(&OVL))).map(|_| win::primary_down())
 }
 
 #[tauri::command]
@@ -332,11 +337,46 @@ fn ovl_pass(r: Option<Rect>) {
   *PASS.lock().unwrap_or_else(|e| e.into_inner()) = r.map(|r| (r.x.round() as i32, r.y.round() as i32, r.w.round() as i32, r.h.round() as i32));
 }
 
+#[derive(Default)]
+struct EscapeHold(Option<(u64, std::time::Instant)>);
+
+impl EscapeHold {
+  fn pressed(&mut self, frame: u64, down: bool, now: std::time::Instant) -> bool {
+    if !down || frame == 0 {
+      self.0 = None;
+    } else if let Some((_, since)) = self.0.filter(|(id, _)| *id == frame) {
+      if now.saturating_duration_since(since) >= Duration::from_millis(1300) {
+        self.0 = None;
+        return true;
+      }
+    } else {
+      self.0 = Some((frame, now));
+    }
+    false
+  }
+}
+
+#[test]
+fn escape_only_dismisses_one_continuously_focused_frame() {
+  let mut hold = EscapeHold::default();
+  let start = std::time::Instant::now();
+  let mut press = |n, down, ms| hold.pressed(n, down, start + Duration::from_millis(ms));
+  assert!(!press(1, true, 0));
+  assert!(!press(1, true, 1250));
+  assert!(!press(1, false, 1260));
+  assert!(!press(1, true, 2000));
+  assert!(!press(2, true, 3700));
+  assert!(!press(2, true, 4999));
+  assert!(press(2, true, 5000));
+  assert!(!press(2, false, 5100));
+}
+
 /// safety net: an overlay that is open but not alive (or open while nothing is running) is closed,
 /// and while the capsule is shown only the capsule takes clicks
 fn ovl_guard(app: AppHandle) {
   std::thread::spawn(move || {
     let mut thru = false;
+    let mut escape = EscapeHold::default();
     loop {
       std::thread::sleep(Duration::from_millis(30));
       pixels::trim_idle(&app);
@@ -346,6 +386,10 @@ fn ovl_guard(app: AppHandle) {
         continue;
       }
       let vis = visible(ov);
+      let n = SEQ.load(Ordering::SeqCst);
+      let watching = vis && ACTIVE.load(Ordering::SeqCst) && !WARM.load(Ordering::SeqCst)
+        && PENDING.load(Ordering::SeqCst) == 0 && win::is_front(ov);
+      let emergency = escape.pressed(n, watching && win::escape_held(), std::time::Instant::now());
       let pass = *PASS.lock().unwrap_or_else(|e| e.into_inner());
       let want = match (vis, pass) {
         (true, Some((x, y, w, hh))) => {
@@ -363,10 +407,21 @@ fn ovl_guard(app: AppHandle) {
       }
       if vis {
         let stale = now_ms().saturating_sub(ALIVE.load(Ordering::SeqCst)) > 4000;
-        if (!ACTIVE.load(Ordering::SeqCst) || stale) && !WARM.load(Ordering::SeqCst) && visible(ov) {
-          logx::log(if stale { "overlay stopped answering: closing it" } else { "overlay open with nothing running: closing it" });
-          let _ = app.emit_to("ovl", "abort", 0);
-          hide_overlay(false);
+        if (emergency || !ACTIVE.load(Ordering::SeqCst) || stale) && !WARM.load(Ordering::SeqCst)
+          && n == SEQ.load(Ordering::SeqCst) && PENDING.load(Ordering::SeqCst) == 0 && visible(ov) {
+          // Hide first, even if the renderer stopped processing events. Keep
+          // ownership until Windows confirms the hide. Scope late aborts to n.
+          win::dismiss_overlay(ov);
+          let reason = if emergency { "escape_hold" } else if stale { "heartbeat" } else { "inactive" };
+          logx::log(&format!("overlay rescue frame={n} reason={reason}"));
+          for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(10));
+            if !visible(ov) { break; }
+          }
+          if n != SEQ.load(Ordering::SeqCst) || visible(ov) { continue; }
+          clear_overlay_state();
+          ACTIVE.store(false, Ordering::SeqCst);
+          let _ = app.emit_to("ovl", "abort", n);
         }
       }
     }
@@ -671,9 +726,8 @@ fn ovl_ready(n: u64) {
     ALIVE.store(now_ms(), Ordering::SeqCst);
     let show = std::time::Instant::now();
     let ov = h(&OVL);
-    if WARM.swap(false, Ordering::SeqCst) {
-      win::set_clickthrough(ov, false);
-    }
+    WARM.store(false, Ordering::SeqCst);
+    win::set_clickthrough(ov, false);
     let presented = win::show_selection(ov);
     native::presented(n);
     if let Some((id, start, capture)) = SHOT_START.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -727,11 +781,15 @@ fn repeat_capture(app: AppHandle, n: u64, kind: String) {
   });
 }
 
-fn hide_overlay(keep_active: bool) {
+fn clear_overlay_state() {
   PENDING.store(0, Ordering::SeqCst);
   EDITED.lock().unwrap_or_else(|e| e.into_inner()).take();
   *PASS.lock().unwrap_or_else(|e| e.into_inner()) = None;
   hook::set_cap_esc(false);
+}
+
+fn hide_overlay(keep_active: bool) {
+  clear_overlay_state();
   let ov = h(&OVL);
   // hand the keyboard back before hiding: otherwise Windows gives it to whatever window is next
   if win::is_front(ov) {

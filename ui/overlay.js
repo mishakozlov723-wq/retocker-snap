@@ -29,7 +29,11 @@
     state = 'off'; busy = false; D = null;
     clearTimeout(radT); clearTimeout(capT); clearFrame();
   });
-  setInterval(() => { if (state !== 'off' && state !== 'native') RS.invoke('ovl_alive').catch(() => {}); }, 1000);
+  setInterval(() => {
+    if (state === 'off' || state === 'native') return;
+    if (state === 'editor' && D) ED.heartbeat(D.n);
+    else RS.invoke('ovl_alive').catch(() => {});
+  }, 1000);
   // Esc while the capsule is up and the keyboard is back in the app (caught by the keyboard hook)
   RS.listen('cap_esc', () => { if (state === 'capsule') capEnd('key Escape'); });
   RS.listen('next_shot', ({ payload: { n, kind } }) => {

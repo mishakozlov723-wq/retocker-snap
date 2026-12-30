@@ -1,0 +1,199 @@
+exe: D:\a\retocker-snap\retocker-snap\src-tauri\target\release\retocker-snap.exe (14185472 bytes)
+settings visible: True
+cpu settings open: 0.1% ram 479 MB
+overlay visible: True
+card visible: True
+clipboard has an image: True
+radial: card visible False (should be False)
+overlay after Esc: False
+capsule burst: 14 frames in 650 ms
+capsule with the mouse away: overlay visible True
+cpu capsule up: 0.4% ram 596 MB
+capsule: card visible False (should be False)
+capsule: clipboard has an image: True
+capsule: overlay after Esc: False
+editor: clicked native thumbnail
+editor open burst: 14 frames in 822 ms
+editor: on-screen stroke pixels=673 restored=673
+editor close burst: 12 frames in 569 ms
+editor: clipboard image 538x236
+editor: overlay visible True
+editor: overlay after Esc: True
+burst 1 opened in 89 ms, selected after 0 ms
+burst 2 opened in 96 ms, selected after 60 ms
+burst 3 opened in 92 ms, selected after 120 ms
+burst 4 opened in 92 ms, selected after 0 ms
+burst 5 opened in 85 ms, selected after 350 ms
+burst 6 opened in 86 ms, selected after 520 ms
+quick: previous area 720x426 copied without overlay
+capsule full: overlay visible True
+win+shift+s: overlay visible False
+after all flows: overlay visible False (should be False)
+cpu idle in tray: 0% ram 628 MB
+---- app log
+1798640489 start v0.4.42 autostart=false updated=
+1798640489 system PrintScreen snipping off: true
+1798640490 selection prime ok=1 elapsed_ms=252
+1798640490 native stroke renderer=dcomp-v1 sheet=true dpi=1 plate=218x44
+1798640496 hotkeys: area, full, window, text, area
+1798640496 keyboard hook on (thread 1404)
+1798640530 capture frame=1 accelerated=0 grab_ms=24 enum_us=183 joined_ms=25 alloc_us=952 blit_us=23868
+1798640530 capture pool dxgi=1 gdi=0
+1798640530 js: ovl frame 1 path=shared reuse=0 size=1024x768 region=0 grab_ms=24 native_ms=25 read_ms=5 pack_ms=1 draw_ms=7 decode_ms=0 total_ms=12
+1798640530 ovl frame 1 capture_to_show_ms=89 dib_reuse=0 retried=0 alloc_us=952 blit_us=23868 show_us=30229 present_us=30224 focus_us=1 focus_fallback=0 focused=1 layered=0
+1798640530 js: anim frame=1 phase=wave status=reduced target_ms=0 elapsed_ms=0.1 raf=0 first_ms=0.1 p95_ms=0.1 max_ms=0.1 over25=0 over50=0
+1798640530 js: ovl frame 1 paint_wait_ms=23 ready_ack_ms=41 via=settled
+1798640535 copy 700x420 in 14 ms
+1798640538 capture frame=2 accelerated=1 grab_ms=3 enum_us=95 joined_ms=3 alloc_us=0 blit_us=2895
+1798640538 js: ovl frame 2 path=shared reuse=1 size=1024x768 region=0 grab_ms=3 native_ms=3 read_ms=3 pack_ms=0 draw_ms=4 decode_ms=0 total_ms=7
+1798640538 ovl frame 2 capture_to_show_ms=37 dib_reuse=1 retried=0 alloc_us=0 blit_us=2895 show_us=21404 present_us=21402 focus_us=0 focus_fallback=0 focused=1 layered=0
+1798640538 js: anim frame=2 phase=wave status=reduced target_ms=0 elapsed_ms=0 raf=0 first_ms=0 p95_ms=0 max_ms=0 over25=0 over50=0
+1798640538 js: ovl frame 2 paint_wait_ms=3 ready_ack_ms=29 via=raf
+1798640545 capture frame=3 accelerated=1 grab_ms=1 enum_us=136 joined_ms=3 alloc_us=0 blit_us=1489
+1798640545 native frame=3 renderer=dcomp capture_to_show_ms=24 present_us=12228 focus_us=0 focused=1 scene_us=1857 layers_us=954 upload_us=1746 first_commit_us=7699
+1798640545 selection frame=3 capture_to_dwm_ms=40 flush_us=13554 ok=1
+1798640547 native frame=3 selected=true input_ms=2217 updates=2 max_commit_us=682
+1798640547 native stroke frame=3 flight=0 full=0 resume=0 submit_us=1232 target=511,368,218,44
+1798640547 native stroke frame=3 ready_ms=1 timer_late_us=626
+1798640547 copy 640x380 in 13 ms
+1798640552 capture frame=4 accelerated=1 grab_ms=1 enum_us=112 joined_ms=3 alloc_us=0 blit_us=1532
+1798640552 native frame=4 renderer=dcomp capture_to_show_ms=19 present_us=12343 focus_us=0 focused=1 scene_us=2244 layers_us=1015 upload_us=1926 first_commit_us=1652
+1798640552 selection frame=4 capture_to_dwm_ms=32 flush_us=12733 ok=1
+1798640554 native frame=4 selected=true input_ms=2182 updates=2 max_commit_us=893
+1798640554 native stroke frame=4 flight=0 full=0 resume=0 submit_us=1442 target=511,368,218,44
+1798640554 native stroke frame=4 ready_ms=1 timer_late_us=726
+1798640554 copy 640x380 in 9 ms
+1798640556 editor frame=4 viewport=1024x768 desktop=1024x768 history=0
+1798640556 js: ovl frame 4 path=shared reuse=0 size=640x380 region=1 grab_ms=1 native_ms=0 read_ms=4 pack_ms=0 draw_ms=1 decode_ms=0 total_ms=5
+1798640556 js: anim frame=4 phase=stroke-in status=reduced target_ms=0 elapsed_ms=3.4 raf=0 first_ms=3.4 p95_ms=3.4 max_ms=3.4 over25=0 over50=0
+1798640556 ovl frame 4 capture_to_show_ms=27 dib_reuse=1 retried=0 alloc_us=0 blit_us=1532 show_us=13421 present_us=8196 focus_us=5223 focus_fallback=0 focused=1 layered=0
+1798640556 js: editor open 640x380, view 154,169,717,426
+1798640556 js: editor memory frame=4 load_pct=21 available_mb=12935 commit_left_mb=16115 low=0 blur_limit=2
+1798640556 js: editor motion frame=4 stage=open result=ok ms=618.1 frames=21 max_gap_ms=40.4 worst_frame=12 over32=9
+1798640556 js: editor ready frame=4 open_ms=627.4 total_ms=661.4 buffers_mb=2.8 reuse=1
+1798640557 js: editor input frame=4 begin=path captured=1
+1798640558 js: editor input frame=4 end=pointerup kind=path duration_ms=391.4 steps=1
+1798640558 js: test_ed release
+1798640558 js: editor input frame=4 end=released kind=path duration_ms=0.8 steps=1
+1798640558 js: test_ed release: Windows stroke and lost release ok
+1798640559 js: editor png_fallback frame=0
+1798640559 js: test_ed PNG fallback ok
+1798640560 js: test_ed draw
+1798640560 js: editor status frame=4 stage=ready drag=path busy=0 steps=0 frames=15 over32=0 inputs=3 focus=1 visible=1 paint=4/5
+1798640562 js: test_ed draw: 6 steps
+1798640563 js: test_ed sel
+1798640564 js: test_ed sel: picked true, sel true, moved -32, grown 38, color #a77bff, 9 steps
+1798640565 js: test_ed pick
+1798640565 js: editor status frame=4 stage=ready drag=- busy=0 steps=9 frames=34 over32=0 inputs=10 focus=1 visible=1 paint=9/10
+1798640565 js: test_ed pick: #191919 color #191919 loupe true
+1798640566 js: test_ed crop
+1798640567 js: editor motion frame=4 stage=crop result=ok ms=667.7 frames=27 max_gap_ms=32.4 worst_frame=3 over32=1
+1798640568 js: test_ed crop: view 538x236
+1798640568 js: test_ed undo
+1798640569 js: editor motion frame=4 stage=crop result=ok ms=672.2 frames=27 max_gap_ms=30.4 worst_frame=3 over32=0
+1798640569 js: test_ed undo: 9 steps
+1798640570 js: editor status frame=4 stage=ready drag=- busy=0 steps=9 frames=34 over32=0 inputs=10 focus=1 visible=1 paint=14/15
+1798640570 js: test_ed redo
+1798640571 js: editor motion frame=4 stage=crop result=ok ms=658.1 frames=27 max_gap_ms=30.5 worst_frame=6 over32=0
+1798640571 js: test_ed redo: 10 steps
+1798640572 js: test_ed close
+1798640572 js: editor output_start frame=4 action=copy steps=10
+1798640572 editor copy 538x236
+1798640572 js: editor output frame=4 action=copy path=binary encode_ms=9 native_ms=11.6
+1798640572 js: editor closed: test (edited, 10 steps)
+1798640572 js: editor motion frame=4 stage=close result=ok ms=711.5 frames=36 max_gap_ms=40.8 worst_frame=3 over32=6
+1798640572 js: editor perf frame=4 frames=34 wait_p95_ms=26.3 wait_max_ms=28.1 draw_max_ms=0.9 commit_max_ms=2.1 over32=0 min_free_mb=12878 inputs=10
+1798640572 native stroke frame=4 flight=0 full=0 resume=1 submit_us=4464 target=511,368,218,44
+1798640572 native stroke frame=4 ready_ms=21 timer_late_us=19385
+1798640574 native stroke frame=4 repeat=area elapsed_ms=1942
+1798640574 capsule repeat frame=4 kind=area flush_us=28437
+1798640574 capture frame=5 accelerated=1 grab_ms=16 enum_us=117 joined_ms=17 alloc_us=0 blit_us=16527
+1798640574 native frame=5 renderer=dcomp capture_to_show_ms=31 present_us=10644 focus_us=0 focused=1 scene_us=1511 layers_us=15788 upload_us=1559 first_commit_us=1617
+1798640574 native frame=5 selected=true input_ms=28 updates=1 max_commit_us=491
+1798640574 native stroke frame=5 flight=0 full=0 resume=0 submit_us=1024 target=431,307,218,44
+1798640574 selection frame=5 capture_to_dwm_ms=62 flush_us=28636 ok=1
+1798640574 native stroke frame=5 ready_ms=2 timer_late_us=308
+1798640574 copy 720x426 in 13 ms
+1798640575 native stroke frame=5 repeat=area elapsed_ms=811
+1798640575 capsule repeat frame=5 kind=area flush_us=20773
+1798640575 capture frame=6 accelerated=1 grab_ms=1 enum_us=109 joined_ms=2 alloc_us=0 blit_us=1501
+1798640575 native frame=6 renderer=dcomp capture_to_show_ms=18 present_us=12305 focus_us=0 focused=1 scene_us=1943 layers_us=825 upload_us=1592 first_commit_us=1565
+1798640575 selection frame=6 capture_to_dwm_ms=32 flush_us=13514 ok=1
+1798640575 native frame=6 selected=true input_ms=98 updates=2 max_commit_us=2487
+1798640575 native stroke frame=6 flight=0 full=0 resume=0 submit_us=1133 target=431,307,218,44
+1798640575 native stroke frame=6 ready_ms=1 timer_late_us=839
+1798640575 copy 720x426 in 12 ms
+1798640576 native stroke frame=6 repeat=area elapsed_ms=812
+1798640576 capsule repeat frame=6 kind=area flush_us=19762
+1798640576 capture frame=7 accelerated=1 grab_ms=2 enum_us=70 joined_ms=2 alloc_us=0 blit_us=1670
+1798640576 native frame=7 renderer=dcomp capture_to_show_ms=18 present_us=11788 focus_us=0 focused=1 scene_us=1941 layers_us=925 upload_us=1697 first_commit_us=1717
+1798640576 selection frame=7 capture_to_dwm_ms=33 flush_us=14763 ok=1
+1798640576 native frame=7 selected=true input_ms=159 updates=2 max_commit_us=2368
+1798640576 native stroke frame=7 flight=0 full=0 resume=0 submit_us=1479 target=431,307,218,44
+1798640576 native stroke frame=7 ready_ms=1 timer_late_us=729
+1798640576 copy 720x426 in 15 ms
+1798640577 native stroke frame=7 repeat=area elapsed_ms=810
+1798640577 capsule repeat frame=7 kind=area flush_us=18656
+1798640577 capture frame=8 accelerated=1 grab_ms=2 enum_us=107 joined_ms=3 alloc_us=0 blit_us=1804
+1798640577 native frame=8 renderer=dcomp capture_to_show_ms=21 present_us=14652 focus_us=0 focused=1 scene_us=2037 layers_us=973 upload_us=1530 first_commit_us=1615
+1798640577 selection frame=8 capture_to_dwm_ms=32 flush_us=10854 ok=1
+1798640577 native frame=8 selected=true input_ms=35 updates=2 max_commit_us=669
+1798640577 native stroke frame=8 flight=0 full=0 resume=0 submit_us=1380 target=431,307,218,44
+1798640577 native stroke frame=8 ready_ms=1 timer_late_us=656
+1798640577 copy 720x426 in 12 ms
+1798640578 native stroke frame=8 repeat=area elapsed_ms=799
+1798640578 capsule repeat frame=8 kind=area flush_us=18132
+1798640578 capture frame=9 accelerated=1 grab_ms=2 enum_us=51 joined_ms=2 alloc_us=0 blit_us=1510
+1798640578 native frame=9 renderer=dcomp capture_to_show_ms=19 present_us=13833 focus_us=0 focused=1 scene_us=1675 layers_us=800 upload_us=1470 first_commit_us=1650
+1798640578 selection frame=9 capture_to_dwm_ms=32 flush_us=12931 ok=1
+1798640579 native frame=9 selected=true input_ms=388 updates=2 max_commit_us=2419
+1798640579 native stroke frame=9 flight=0 full=0 resume=0 submit_us=1407 target=431,307,218,44
+1798640579 native stroke frame=9 ready_ms=1 timer_late_us=918
+1798640579 copy 720x426 in 15 ms
+1798640579 native stroke frame=9 repeat=area elapsed_ms=804
+1798640579 capsule repeat frame=9 kind=area flush_us=20139
+1798640579 capture frame=10 accelerated=1 grab_ms=1 enum_us=55 joined_ms=3 alloc_us=0 blit_us=1341
+1798640579 native frame=10 renderer=dcomp capture_to_show_ms=18 present_us=11373 focus_us=0 focused=1 scene_us=2172 layers_us=703 upload_us=1599 first_commit_us=1991
+1798640580 selection frame=10 capture_to_dwm_ms=33 flush_us=15560 ok=1
+1798640580 native frame=10 selected=true input_ms=561 updates=2 max_commit_us=1011
+1798640580 native stroke frame=10 flight=0 full=0 resume=0 submit_us=1900 target=431,307,218,44
+1798640580 native stroke frame=10 ready_ms=0 timer_late_us=414
+1798640580 copy 720x426 in 11 ms
+1798640581 native stroke frame=10 repeat=last elapsed_ms=795
+1798640581 capsule repeat frame=10 kind=last flush_us=27558
+1798640581 quick frame 11 size=720x426 alloc_us=410 blit_us=22484
+1798640581 copy 720x426 in 11 ms
+1798640582 capture frame=12 accelerated=1 grab_ms=3 enum_us=100 joined_ms=3 alloc_us=0 blit_us=3171
+1798640582 native stroke frame=12 flight=0 full=1 resume=0 submit_us=3788 target=403,663,218,44
+1798640582 native stroke frame=12 ready_ms=1 timer_late_us=719
+1798640582 copy 1024x768 in 44 ms
+1798640585 capture frame=13 accelerated=1 grab_ms=1 enum_us=113 joined_ms=2 alloc_us=0 blit_us=1474
+1798640585 native frame=13 renderer=dcomp capture_to_show_ms=20 present_us=13868 focus_us=0 focused=1 scene_us=1803 layers_us=803 upload_us=1728 first_commit_us=1903
+1798640585 selection frame=13 capture_to_dwm_ms=39 flush_us=18160 ok=1
+1798640587 native frame=13 selected=true input_ms=1793 updates=2 max_commit_us=4205
+1798640587 js: ovl frame 13 path=shared reuse=0 size=720x426 region=1 grab_ms=1 native_ms=0 read_ms=4 pack_ms=0 draw_ms=2 decode_ms=0 total_ms=6
+1798640587 ovl frame 13 capture_to_show_ms=36 dib_reuse=1 retried=0 alloc_us=0 blit_us=1474 show_us=25783 present_us=18728 focus_us=7053 focus_fallback=0 focused=1 layered=0
+1798640587 js: anim frame=13 phase=stroke-in status=reduced target_ms=0 elapsed_ms=1.6 raf=0 first_ms=1.6 p95_ms=1.6 max_ms=1.6 over25=0 over50=0
+1798640587 js: capsule up for 3 s
+1798640587 copy 720x426 in 19 ms
+1798640589 js: capsule closed: key Escape
+1798640589 js: anim frame=13 phase=stroke-out status=reduced target_ms=0 elapsed_ms=0 raf=0 first_ms=0 p95_ms=0 max_ms=0 over25=0 over50=0
+1798640590 capture frame=14 accelerated=1 grab_ms=1 enum_us=164 joined_ms=3 alloc_us=0 blit_us=1572
+1798640590 native frame=14 renderer=dcomp capture_to_show_ms=19 present_us=12541 focus_us=0 focused=1 scene_us=2174 layers_us=883 upload_us=1746 first_commit_us=1725
+1798640590 selection frame=14 capture_to_dwm_ms=34 flush_us=14545 ok=1
+1798640591 native frame=14 selected=true input_ms=1796 updates=2 max_commit_us=2608
+1798640591 js: ovl frame 14 path=shared reuse=1 size=720x426 region=1 grab_ms=1 native_ms=0 read_ms=2 pack_ms=0 draw_ms=2 decode_ms=0 total_ms=4
+1798640591 ovl frame 14 capture_to_show_ms=34 dib_reuse=1 retried=0 alloc_us=0 blit_us=1572 show_us=28340 present_us=17762 focus_us=10577 focus_fallback=0 focused=1 layered=0
+1798640591 js: anim frame=14 phase=stroke-in status=reduced target_ms=0 elapsed_ms=1.2 raf=0 first_ms=1.2 p95_ms=1.2 max_ms=1.2 over25=0 over50=0
+1798640591 js: capsule up for 3 s
+1798640591 copy 720x426 in 17 ms
+1798640593 js: capsule closed: key Escape
+1798640593 js: anim frame=14 phase=stroke-out status=reduced target_ms=0 elapsed_ms=0.1 raf=0 first_ms=0.1 p95_ms=0.1 max_ms=0.1 over25=0 over50=0
+1798640594 quick frame 15 size=1024x768 alloc_us=964 blit_us=31304
+1798640594 copy 1024x768 in 41 ms
+1798640599 keyboard hook on (thread 1404)
+1798640599 keyboard hook missed a key: setting it up again
+1798640601 key Esc held 00
+native dim: 2455 of 2494 pixels darkened
+installer visible: True
+ok

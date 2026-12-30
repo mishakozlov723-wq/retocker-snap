@@ -43,12 +43,29 @@
   let last = null;   // last encoded image for the fallback overlay's copy/save buttons
   const ED = window.ED = {};
   ED.monitor = monitor;
-  ED.isOpen = () => !!E;
+  ED.isOpen = () => !!E && !E.o.prime;
   ED.edited = () => last;
   ED.reset = () => { last = null; };
   ED.put = a => last ? sendPng(last.blob, a, false, null) : Promise.reject('нет правок');
   ED.abort = () => { if (!E) return; const d = E.done; kill(); d(null); };
+  // Use exactly the editor's canvas, clipping, shadow and font paths once
+  // in the parked WebView. No desktop data, user settings or output actions.
+  ED.prime = () => {
+    if (E) return;
+    const surface = document.createElement('canvas');
+    surface.width = 512; surface.height = 192;
+    const ctx = surface.getContext('2d', { alpha: false, willReadFrequently: true });
+    if (!ctx) return;
+    ctx.fillStyle = '#303036'; ctx.fillRect(0, 0, surface.width, surface.height);
+    const dpr = devicePixelRatio || 1, m = { x: 0, y: 0, w: 1280 / dpr, h: 720 / dpr };
+    const T = { x: m.w * .4, y: m.h * .42, w: 49, h: 34 };
+    const done = ED.open({ prime: true, frame: 0, surface, T, r: T, mons: [m], dpr,
+      px: { x: 0, y: 0, w: surface.width, h: surface.height } });
+    const timer = setTimeout(() => { if (E?.o.surface === surface) ED.abort(); }, 1050);
+    done.finally(() => { clearTimeout(timer); surface.width = 0; });
+  };
   ED.open = o => new Promise(done => {
+    if (E?.o.prime && !o.prime) ED.abort();
     if (E) return done(null);
     build(o, done).catch(() => {
       if (E?.done !== done) return;
@@ -91,11 +108,14 @@
   // Finish the geometry ourselves and ignore late callbacks, even after reopen.
   async function transition(stage, sp, update) {
     const s = E, start = performance.now();
-    let active = true, timer, prev = start, gap = 0, frames = 0;
+    let active = true, timer, prev = start, gap = 0, frames = 0, worstFrame = 0, over32 = 0;
     const tick = p => {
       if (!active || E !== s) return;
       const now = performance.now();
-      gap = Math.max(gap, now - prev); prev = now; frames++;
+      const dt = now - prev;
+      if (dt > gap) { gap = dt; worstFrame = frames + 1; }
+      if (dt > 32) over32++;
+      prev = now; frames++;
       update(p);
     };
     const timeout = new Promise(resolve => {
@@ -108,7 +128,8 @@
     finally { active = false; clearTimeout(timer); s.cancelMotion = null; }
     if (E !== s) return;
     if (result !== 'ok') update(1);
-    RS.log(`editor motion frame=${s.o.frame} stage=${stage} result=${result} ms=${ms(performance.now() - start)} frames=${frames} max_gap_ms=${ms(gap)}`);
+    const label = s.o.prime ? 'editor prime' : 'editor motion';
+    RS.log(`${label} frame=${s.o.frame} stage=${stage} result=${result} ms=${ms(performance.now() - start)} frames=${frames} max_gap_ms=${ms(gap)} worst_frame=${worstFrame} over32=${over32}`);
   }
 
   // ---------------- helpers for looks
@@ -243,8 +264,10 @@
       RS.log(`editor frame=${o.frame} open_timeout stage=${s.stage} ms=${elapsed(s)}`);
       ED.abort();
     }, 3500);
-    memory(s);
-    s.memoryTimer = setInterval(() => memory(s), 5000);
+    if (!o.prime) {
+      memory(s);
+      s.memoryTimer = setInterval(() => memory(s), 5000);
+    }
     E.m = monitor(o);
     E.V = { x: 0, y: 0, w: E.iw, h: E.ih };
     const root = E.root = $e('div', 'ed', document.body);
@@ -316,7 +339,7 @@
     place(E.V, E.lay);
     setTool(E.tool, true); setColor(E.color, false, true); setSize(E.tool === 'text' ? E.fs : E.sz, true);
     updUndo(true);
-    RS.log(`editor open ${E.iw}x${E.ih}, view ${Math.round(E.lay.x)},${Math.round(E.lay.y)},${Math.round(E.lay.w)},${Math.round(E.lay.h)}`);
+    if (!o.prime) RS.log(`editor open ${E.iw}x${E.ih}, view ${Math.round(E.lay.x)},${Math.round(E.lay.y)},${Math.round(E.lay.w)},${Math.round(E.lay.h)}`);
     if (o.thumb) o.thumb.style.visibility = 'hidden';
     gh.style.visibility = '';
     RS.anim(bg, { opacity: 1 }, { duration: .3, ease: [.3, 0, .2, 1] });
@@ -336,7 +359,7 @@
     clearTimeout(s.openTimer);
     s.stage = 'ready'; E.ui = true;
     const total = ms(performance.now() - (o.started ?? s.start));
-    RS.log(`editor ready frame=${o.frame} open_ms=${elapsed(s)} total_ms=${total} buffers_mb=${bufferMB(s)} reuse=${+!!exact}`);
+    if (!o.prime) RS.log(`editor ready frame=${o.frame} open_ms=${elapsed(s)} total_ms=${total} buffers_mb=${bufferMB(s)} reuse=${+!!exact}`);
     fadeIn(E.opt);
     setTimeout(() => { if (E === s && s.ui) fadeIn(s.bar); }, 45);
     ringShow();
@@ -1313,7 +1336,7 @@
     const p = E.perf;
     p.wait.sort((a, b) => a - b);
     const p95 = p.wait[Math.ceil(.95 * p.wait.length) - 1] || 0;
-    RS.log(`editor perf frame=${E.o.frame} frames=${p.n} wait_p95_ms=${ms(p95)} wait_max_ms=${ms(p.maxWait)} draw_max_ms=${ms(p.maxDraw)} commit_max_ms=${ms(p.maxCommit)} over32=${p.slow} min_free_mb=${E.minFree ?? -1}`);
+    if (!E.o.prime) RS.log(`editor perf frame=${E.o.frame} frames=${p.n} wait_p95_ms=${ms(p95)} wait_max_ms=${ms(p.maxWait)} draw_max_ms=${ms(p.maxDraw)} commit_max_ms=${ms(p.maxCommit)} over32=${p.slow} min_free_mb=${E.minFree ?? -1}`);
     trimBlur(E, 0);
     if (E.o.thumb) E.o.thumb.style.visibility = '';
     const s = E;

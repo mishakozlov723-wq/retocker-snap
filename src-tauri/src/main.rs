@@ -142,10 +142,33 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
   let screens = cap::monitors();
   let previous = cap::FRAME.lock().unwrap_or_else(|e| e.into_inner()).take().map(|(_, f)| f);
   let use_gpu = cfg::bool_("nativeSelection",true);
-  let grabbed = if use_gpu {
-    desktop::grab(v, &screens, previous)
+  let use_native = native::supported(mode);
+  let skip = [OVL.load(Ordering::SeqCst), CARD.load(Ordering::SeqCst), MAIN.load(Ordering::SeqCst)];
+  let enumerate = || {
+    let t = std::time::Instant::now();
+    let wins = if !use_native || cfg::bool_("snapWin", true) { cap::windows(&skip) } else { Vec::new() };
+    (wins, t.elapsed().as_micros())
+  };
+  let grab = || {
+    let result = if use_gpu {
+      desktop::grab(v, &screens, previous)
+    } else {
+      cap::grab(v, &screens, previous).map(|(f,t)| (f,t,false))
+    };
+    (result, started.elapsed().as_millis() as u64)
+  };
+  // Only the fresh DIB crosses threads. Its DC has already been released.
+  // The hidden native window, composition tree and message loop stay together.
+  let ((grabbed, grab_ms), (windows, enum_us), prepared) = if use_native {
+    std::thread::scope(|scope| {
+      let pixels = scope.spawn(grab);
+      let stage = native::prepare(v);
+      let windows = enumerate();
+      let result = pixels.join().unwrap_or_else(|_| (Err("capture worker failed".into()), 0));
+      (result, windows, Some(stage))
+    })
   } else {
-    cap::grab(v, &screens, previous).map(|(f,t)| (f,t,false))
+    (grab(), enumerate(), None)
   };
   let (frame, capture, accelerated) = match grabbed {
     Ok(snapshot) => snapshot,
@@ -157,19 +180,34 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
   };
   let n = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
   let (fx, fy, fw, fh) = (frame.x, frame.y, frame.w, frame.h);
-  let grab_ms = started.elapsed().as_millis() as u64;
-  if use_gpu && !accelerated { desktop::prepare_burst(screens.clone()); }
-  logx::log(&format!("capture frame={n} accelerated={} grab_ms={grab_ms}", u8::from(accelerated)));
-  let skip = [OVL.load(Ordering::SeqCst), CARD.load(Ordering::SeqCst), MAIN.load(Ordering::SeqCst)];
-  let wins: Vec<cap::R> = cap::windows(&skip).into_iter().map(|w| cap::R { x: w.x - fx, y: w.y - fy, w: w.w, h: w.h }).collect();
+  // Avoid creating another D3D device and duplicating outputs while the first
+  // selection is still being prepared. The next grab can still reuse the pool.
+  let mut burst = (use_gpu && !accelerated).then(|| screens.clone());
+  logx::log(&format!("capture frame={n} accelerated={} grab_ms={grab_ms} enum_us={enum_us} joined_ms={} alloc_us={} blit_us={}",
+    u8::from(accelerated), started.elapsed().as_millis(), capture.alloc_us, capture.blit_us));
+  let wins: Vec<cap::R> = windows.into_iter().map(|w| cap::R { x: w.x - fx, y: w.y - fy, w: w.w, h: w.h }).collect();
   let bounds: Vec<cap::R> = screens.iter().map(|m| cap::R { x: m.x - fx, y: m.y - fy, w:m.w, h:m.h }).collect();
   let mons: Vec<Value> = screens.into_iter().map(|m| json!({ "x": m.x - fx, "y": m.y - fy, "w": m.w, "h": m.h, "p": m.primary })).collect();
   let (cx, cy) = win::cursor();
   let last = LAST.lock().unwrap_or_else(|e| e.into_inner()).map(|r| cap::R {x:r.x-fx, y:r.y-fy, ..r});
   let mut hold = None;
   let mut selected = None;
-  if native::supported(mode) {
-    match native::select(n, started, &frame, &wins, &bounds, last) {
+  if let Some(stage) = prepared {
+    let after_show = || {
+      let layout = burst.take();
+      // Separate the time to submit/show from the next compositor tick.
+      // Neither this measurement nor DXGI setup can block selection input.
+      tauri::async_runtime::spawn_blocking(move || {
+        let tick = std::time::Instant::now();
+        let ok = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_ok();
+        logx::log(&format!("selection frame={n} capture_to_dwm_ms={} flush_us={} ok={}",
+          started.elapsed().as_millis(), tick.elapsed().as_micros(), u8::from(ok)));
+        if let Some(layout) = layout {
+          if SEQ.load(Ordering::SeqCst) == n { desktop::prepare_burst(layout); }
+        }
+      });
+    };
+    match stage.and_then(|stage| native::select(stage, n, started, &frame, &wins, &bounds, last, after_show)) {
       Ok(Some((r, stage))) => { selected = Some(r); hold = Some(stage); }
       Ok(None) => {
         *cap::FRAME.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, frame));
@@ -181,6 +219,7 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
   } else if mode == "full" && cfg::str_("toolbar","capsule")=="capsule" {
     selected = bounds.iter().copied().find(|r| cx-fx>=r.x && cx-fx<r.x+r.w && cy-fy>=r.y && cy-fy<r.y+r.h);
   }
+  if let Some(layout) = burst { desktop::prepare_burst(layout); }
   *cap::FRAME.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, frame));
   let mut editor = false;
   let mut acted = false;
@@ -234,6 +273,9 @@ fn start_overlay_x(app: &AppHandle, mode: &str, extra: Value) {
   let viewport = target.and_then(|r| editor_monitor(&bounds, r));
   let view = viewport.unwrap_or(cap::R { x: 0, y: 0, w: fw, h: fh });
   let (left, top) = (fx + view.x, fy + view.y);
+  // Hide a pending warm-up before moving the WebView onto a real monitor.
+  // The actual shot event also cancels the disposable DOM before ovl_ready.
+  finish_editor_prime();
   win::fit_selection(h(&OVL), RECT { left, top, right: left + view.w, bottom: top + view.h });
   if let Some(m) = viewport {
     payload["editorViewport"] = json!(m);
@@ -328,6 +370,35 @@ fn ovl_guard(app: AppHandle) {
         }
       }
     }
+  });
+}
+
+fn finish_editor_prime() {
+  if WARM.swap(false, Ordering::SeqCst) {
+    let ov = h(&OVL);
+    unsafe { let _ = ShowWindow(ov, SW_HIDE); }
+    win::set_clickthrough(ov, false);
+  }
+}
+
+// Called once by the loaded overlay, after its event listeners are ready.
+// The timer is a failsafe if the renderer is suspended or the event is lost.
+#[tauri::command]
+fn editor_prime(app: AppHandle) {
+  let handle = app.clone();
+  let _ = app.run_on_main_thread(move || {
+    if !native::supported("area") || SEQ.load(Ordering::SeqCst) != 0 || ACTIVE.load(Ordering::SeqCst) { return; }
+    let ov = h(&OVL);
+    if ov.0.is_null() || visible(ov) || WARM.swap(true, Ordering::SeqCst) { return; }
+    if ACTIVE.load(Ordering::SeqCst) || SEQ.load(Ordering::SeqCst) != 0 || !win::park_editor(ov) {
+      WARM.store(false, Ordering::SeqCst);
+      return;
+    }
+    let _ = handle.emit_to("ovl", "prime_editor", ());
+    std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(1500));
+      let _ = handle.run_on_main_thread(finish_editor_prime);
+    });
   });
 }
 
@@ -1224,7 +1295,7 @@ fn run_app(ctx: tauri::Context<tauri::Wry>, autostarted: bool) {
     .invoke_handler(tauri::generate_handler![
       ovl_ready, pixels::ovl_pixels, ovl_hide, ovl_alive, ovl_pass, ovl_focus, shot_do, card_hide, cfg_get, cfg_set, hk_record, set_paused, snap_now, hist_list, hist_del, hist_clear, hist_copy,
       hist_text, hist_save, hist_open, hist_edit, copy_text, open_path, open_save_dir, default_save_dir, name_preview, groq_test, show_settings, quit,
-      app_info, upd_check, upd_install, autostart, open_url, open_logs, log, win_ctl, editor_memory, ed_put, stroke_after_edit
+      app_info, upd_check, upd_install, autostart, open_url, open_logs, log, win_ctl, editor_prime, editor_memory, ed_put, stroke_after_edit
     ])
     .setup(move |app| {
       let hnd = app.handle().clone();
@@ -1233,7 +1304,13 @@ fn run_app(ctx: tauri::Context<tauri::Wry>, autostarted: bool) {
         std::thread::spawn(|| sys::print_screen_snipping(false));
       }
       logx::log(&format!("start v{} autostart={autostarted} updated={}", app.package_info().version, UPDATED.get().map(|s| s.as_str()).unwrap_or("")));
-      if cfg::bool_("nativeSelection", true) { std::thread::spawn(|| { desktop::warm_renderer(); native::stroke::warm(); }); }
+      if cfg::bool_("nativeSelection", true) {
+        std::thread::spawn(|| {
+          if native::supported("area") { desktop::prime_renderer(native::warm_selection); }
+          else { desktop::warm_renderer(); }
+          native::stroke::warm();
+        });
+      }
       let v = cap::virtual_screen();
 
       // the overlay: the frozen screen over every monitor, created once and kept hidden so it opens instantly

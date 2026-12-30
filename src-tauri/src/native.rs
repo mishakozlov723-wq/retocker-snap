@@ -132,7 +132,9 @@ struct Scene {
 }
 impl Scene {
   unsafe fn new(v: R) -> Result<Self> {
-    let device = desktop::renderer()?;
+    Self::with_device(v, desktop::renderer()?)
+  }
+  unsafe fn with_device(v: R, device: Device) -> Result<Self> {
     let comp: IDCompositionDevice = DCompositionCreateDevice(&device.gpu.cast::<IDXGIDevice>()?)?;
     let hw = Window::create(v)?;
     let dpi = GetDpiForWindow(hw.0).max(96) as f32 / 96.;
@@ -528,10 +530,9 @@ fn outline_inner(r: R, desktop: R, monitors: &[R], width: i32) -> R {
 }
 
 impl Selection {
-  unsafe fn new(s: &Scene, f: &Frame, x: i32, y: i32) -> Result<Self> {
-    let (w, h) = (f.w, f.h);
+  unsafe fn new(s: &Scene, x: i32, y: i32) -> Result<Self> {
+    let (w, h) = (s.size.w, s.size.h);
     let bg = s.surface(w, h, false)?;
-    s.upload(&bg, w, h, f.bgrx())?;
     s.visual(&bg)?;
     dim(s, x, y)?;
     let frame_color = color("frameColor", 0xffffff);
@@ -701,13 +702,54 @@ impl Hold {
   }
 }
 
+// The hidden window and its visuals stay on the eventual input thread.
+// No animation starts until the first Commit with the fresh desktop pixels.
+pub struct Prepared {
+  scene: Scene,
+  drawing: Selection,
+  scene_us: u128,
+  layers_us: u128,
+}
+
+pub fn prepare(v: R) -> Result<Prepared> {
+  let t = Instant::now();
+  unsafe {
+    let scene = Scene::new(v)?;
+    let scene_us = t.elapsed().as_micros();
+    let (cx, cy) = win::cursor();
+    let drawing = Selection::new(&scene, cx - v.x, cy - v.y)?;
+    Ok(Prepared { scene, drawing, scene_us, layers_us: t.elapsed().as_micros() - scene_us })
+  }
+}
+
+// Run the first composition on a tiny synthetic frame. Never show this HWND,
+// request desktop pixels, grab focus or keep a monitor-sized surface at idle.
+pub fn warm_selection(device: Device) {
+  let t = Instant::now();
+  let result = unsafe { prime_scene(device) };
+  logx::log(&format!("selection prime ok={} elapsed_ms={}", u8::from(result.is_ok()), t.elapsed().as_millis()));
+}
+
+unsafe fn prime_scene(device: Device) -> Result<()> {
+  let v = R { x: 0, y: 0, w: 96, h: 96 };
+  let mut frame = Frame::allocate(v, vec![]).map_err(|_| E_FAIL)?;
+  frame.words_mut().fill(0xff303030);
+  let scene = Scene::with_device(v, device)?;
+  let mut drawing = Selection::new(&scene, 48, 48)?;
+  scene.upload(&drawing.bg, v.w, v.h, frame.bgrx())?;
+  drawing.update(&scene, &frame, &[v], None, true, 48, 48)?;
+  scene.comp.WaitForCommitCompletion()
+}
+
 pub fn select(
+  prepared: Prepared,
   n: u64,
   started: Instant,
   f: &Frame,
   windows: &[R],
   monitors: &[R],
   last: Option<R>,
+  on_shown: impl FnOnce(),
 ) -> Result<Option<(R, Hold)>> {
   unsafe {
     let v = R {
@@ -717,7 +759,8 @@ pub fn select(
       h: f.h,
     };
     let all = R { x: 0, y: 0, ..v };
-    let scene = Scene::new(v)?;
+    let Prepared { scene, mut drawing, scene_us, layers_us } = prepared;
+    if scene.size != v || cap_bounds() != v { return Err(E_FAIL.into()); }
     let h = scene.hw.0;
     let snap = cfg::bool_("snapWin", true);
     let under = |x: i32, y: i32| {
@@ -734,9 +777,14 @@ pub fn select(
     };
     let (cx, cy) = win::cursor();
     let (x, y) = (cx - v.x, cy - v.y);
-    let mut drawing = Selection::new(&scene, f, x, y)?;
+    let upload = Instant::now();
+    scene.upload(&drawing.bg, v.w, v.h, f.bgrx())?;
+    let upload_us = upload.elapsed().as_micros();
+    let first = Instant::now();
     drawing.update(&scene, f, monitors, under(x, y).1, true, x, y)?;
-    scene.comp.WaitForCommitCompletion()?;
+    let first_us = first.elapsed().as_micros();
+    // The full first tree has been submitted atomically. Show the unredirected
+    // window now so Windows can present it while the input loop is running.
     HWND_NOW.store(h.0 as isize, Ordering::Release);
     let timing = win::show_selection(h);
     if !timing.focused {
@@ -744,11 +792,12 @@ pub fn select(
     }
     let shown = Instant::now();
     logx::log(&format!(
-      "native frame={n} renderer=dcomp capture_to_show_ms={} present_us={} focus_us={} focused=1",
-      started.elapsed().as_millis(),
+      "native frame={n} renderer=dcomp capture_to_show_ms={} present_us={} focus_us={} focused=1 scene_us={scene_us} layers_us={layers_us} upload_us={upload_us} first_commit_us={first_us}",
+      shown.duration_since(started).as_millis(),
       timing.present_us,
       timing.focus_us
     ));
+    on_shown();
     // No animation timer. The compositor keeps running even if the
     // dispatcher is idle. Input events only change the selection clip.
     let mut anchor = None;

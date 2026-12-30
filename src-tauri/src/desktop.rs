@@ -62,6 +62,16 @@ struct Pool {
   idle: Instant,
 }
 static RENDER: Mutex<Option<Device>> = Mutex::new(None);
+// The startup job owns its immediate context exclusively. A hotkey arriving
+// during priming can create a device normally, without waiting on this job.
+pub fn prime_renderer(prime: impl FnOnce(Device)) {
+  if RENDER.lock().unwrap_or_else(|e| e.into_inner()).is_some() { return; }
+  if let Ok(device) = Device::new(None) {
+    prime(device.clone());
+    RENDER.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(device);
+  }
+}
+
 pub fn warm_renderer() {
   // Creating the graphics device does not capture or sample the screen.
   let mut render = RENDER.lock().unwrap_or_else(|e| e.into_inner());

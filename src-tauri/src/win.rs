@@ -96,6 +96,24 @@ pub fn fit_selection(h: HWND, bounds: RECT) {
   }
 }
 
+// Prime WebView2 without touching the visible desktop. Only allow the test
+// frame to be rendered if Windows accepted the off-screen placement.
+pub fn park_editor(h: HWND) -> bool {
+  let v = crate::cap::virtual_screen();
+  let mut r = RECT::default();
+  let x = v.x + v.w + 64;
+  unsafe {
+    if SetWindowPos(h, None, x, v.y, 1280, 720, SWP_NOZORDER | SWP_NOACTIVATE).is_err()
+      || GetWindowRect(h, &mut r).is_err() || r.left < x { return false; }
+    set_clickthrough(h, true);
+    let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+    if GetWindowRect(h, &mut r).is_ok() && r.left >= x && IsWindowVisible(h).as_bool() { return true; }
+    let _ = ShowWindow(h, SW_HIDE);
+    set_clickthrough(h, false);
+    false
+  }
+}
+
 pub struct Presentation {
   pub present_us: u128,
   pub focus_us: u128,

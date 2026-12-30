@@ -301,6 +301,8 @@ if ($trace -notmatch 'quick frame \d+ size=720x426 ') { throw 'Quick capture did
 if ([regex]::Matches($trace, 'capsule repeat frame=\d+ kind=area ').Count -lt 5 -or $trace -notmatch 'capsule repeat frame=\d+ kind=last ') { throw 'Capsule handoff missing' }
 if ($trace -match 'grab failed:|overlay did not answer:') { throw 'Capture failed or timed out' }
 if ($trace -match 'native frame=\d+ renderer=dcomp ') {
+  if ($trace -notmatch 'native frame=\d+ renderer=dcomp [^\r\n]*scene_us=\d+ layers_us=\d+ upload_us=\d+ first_commit_us=\d+') { throw 'Native selection stage timings missing' }
+  if ($trace -notmatch 'selection frame=\d+ capture_to_dwm_ms=\d+ flush_us=\d+ ok=1') { throw 'No compositor tick after selection' }
   if ($trace -match 'native stroke frame=\d+ fallback=') { throw 'Native stroke failed' }
   if ($trace -notmatch 'native stroke frame=(\d+) flight=[01] full=0 resume=0 submit_us=\d+[^\r\n]*[\s\S]*?native stroke frame=\1 ready_ms=') { throw 'Native capsule did not become ready' }
   if ($trace -notmatch 'native stroke frame=\d+ flight=0 full=0 resume=1 ') { throw 'Editor did not return to native capsule' }
@@ -326,6 +328,8 @@ if ($trace -match 'native frame=\d+ renderer=dcomp ') {
   } finally { $before.Dispose(); $after.Dispose() }
 } elseif ($trace -notmatch 'native frame=\d+ fallback=') { throw 'No native selection attempt' }
 if ($trace -notmatch 'editor open 640x380') { throw 'Editor did not open on the selected crop' }
+if ($trace -notmatch 'editor motion frame=[1-9]\d* stage=open result=ok [^\r\n]*worst_frame=\d+ over32=\d+') { throw 'Missing real editor opening animation' }
+if ($trace -match 'editor (output|ready|perf) frame=0\b') { throw 'Editor preparation leaked into a capture' }
 if ($trace -notmatch 'editor ready frame=\d+ open_ms=[\d.]+ total_ms=[\d.]+ buffers_mb=') { throw 'Editor did not reveal the canvas' }
 if ($trace -notmatch 'test_ed draw: 6 steps' -or $trace -notmatch 'editor perf frame=\d+ frames=[1-9]') { throw 'Editor did not draw or report its timing' }
 if ($trace -notmatch 'editor output frame=\d+ action=copy path=(binary|json) ' -or $trace -notmatch 'editor copy 538x236') { throw 'Editor did not copy the edited crop' }
